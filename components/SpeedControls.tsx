@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 
 interface SpeedControlsProps {
   speed: number // percentage (90-150)
@@ -15,38 +15,29 @@ const SPEED_PRESETS = [90, 95, 100, 105, 110]
 export function SpeedControls({ speed, onSpeedChange }: SpeedControlsProps) {
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Speed Control</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">Current Speed</span>
-          <Badge variant="default" className="text-lg">
+      <CardContent className="pt-3 pb-3 space-y-2">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-medium">Speed</span>
+          <Badge variant="default" className="text-sm">
             {Math.round(speed)}%
           </Badge>
         </div>
         
-        <div className="flex flex-wrap gap-2">
+        <div className="flex gap-1.5">
           {SPEED_PRESETS.map((preset) => (
             <Button
               key={preset}
               variant={speed === preset ? 'default' : 'outline'}
               size="sm"
               onClick={() => onSpeedChange(preset)}
-              className="flex-1 min-w-[60px]"
+              className="flex-1 h-8 text-xs"
             >
               {preset}%
             </Button>
           ))}
         </div>
         
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-sm">
-            <span>Custom Speed</span>
-            <span className="text-muted-foreground">
-              {Math.round(speed)}%
-            </span>
-          </div>
+        <div className="space-y-1">
           <Slider
             min={75}
             max={150}
@@ -55,7 +46,7 @@ export function SpeedControls({ speed, onSpeedChange }: SpeedControlsProps) {
             onValueChange={([value]) => onSpeedChange(value)}
             className="w-full"
           />
-          <div className="flex justify-between text-xs text-muted-foreground">
+          <div className="flex justify-between text-xs text-muted-foreground px-1">
             <span>75%</span>
             <span>150%</span>
           </div>

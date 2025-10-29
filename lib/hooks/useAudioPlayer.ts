@@ -22,6 +22,9 @@ export function useAudioPlayer() {
   const loopCountRef = useRef(0)
   
   useEffect(() => {
+    // Only create AudioManager on client side
+    if (typeof window === 'undefined') return
+    
     audioManagerRef.current = new AudioManager()
     
     audioManagerRef.current.setOnTimeUpdate((time) => {
@@ -33,7 +36,12 @@ export function useAudioPlayer() {
     })
     
     return () => {
-      audioManagerRef.current?.destroy()
+      try {
+        audioManagerRef.current?.destroy()
+      } catch (e) {
+        // Ignore errors during cleanup
+      }
+      audioManagerRef.current = null
     }
   }, [])
   
@@ -58,9 +66,14 @@ export function useAudioPlayer() {
   }, [playbackState.currentTime, playbackState.isPlaying, loopPoints.isActive, loopPoints.pointA, loopPoints.pointB])
   
   const loadAudio = useCallback(async (blob: Blob) => {
-    await audioManagerRef.current?.loadAudioBuffer(blob)
-    const duration = audioManagerRef.current?.getDuration() ?? 0
-    setPlaybackState((prev) => ({ ...prev, duration }))
+    if (!audioManagerRef.current) return
+    try {
+      await audioManagerRef.current.loadAudioBuffer(blob)
+      const duration = audioManagerRef.current.getDuration()
+      setPlaybackState((prev) => ({ ...prev, duration }))
+    } catch (error) {
+      console.error('Failed to load audio:', error)
+    }
   }, [])
   
   const play = useCallback(async (startTime?: number) => {
@@ -95,8 +108,19 @@ export function useAudioPlayer() {
   const setLoopPoints = useCallback((points: Partial<LoopPoints>) => {
     setLoopPointsState((prev) => {
       const updated = { ...prev, ...points }
+      // Validate loop points if both are set
       if (updated.pointA !== null && updated.pointB !== null) {
-        updated.isActive = updated.pointA < updated.pointB
+        if (updated.pointA >= updated.pointB) {
+          // Invalid loop points, disable loop
+          updated.isActive = false
+        } else if (points.isActive !== undefined) {
+          // If isActive is explicitly provided, use it
+          updated.isActive = points.isActive
+        }
+        // Otherwise keep current isActive state
+      } else {
+        // If one point is missing, disable loop
+        updated.isActive = false
       }
       if (points.pointA !== undefined || points.pointB !== undefined) {
         loopCountRef.current = 0

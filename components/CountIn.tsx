@@ -4,8 +4,6 @@ import { useState, useEffect } from 'react'
 import { CountInConfig } from '@/types/song'
 import { Button } from '@/components/ui/button'
 import { Toggle } from '@/components/ui/toggle'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Music } from 'lucide-react'
 
 interface CountInProps {
@@ -66,83 +64,73 @@ export function CountIn({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Practice Features</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">Count-In</span>
-          <Toggle
-            pressed={config.enabled}
-            onPressedChange={(pressed) =>
-              onConfigChange({ enabled: pressed })
-            }
-            disabled={!bpm}
-          >
-            {config.enabled ? 'ON' : 'OFF'}
-          </Toggle>
-        </div>
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium">Count-In</span>
+        <Toggle
+          pressed={config.enabled}
+          onPressedChange={(pressed) =>
+            onConfigChange({ enabled: pressed })
+          }
+          disabled={!bpm}
+          className="h-7 px-2 text-xs"
+        >
+          {config.enabled ? 'ON' : 'OFF'}
+        </Toggle>
+      </div>
 
-        {config.enabled && (
-          <>
-            <div className="flex gap-2">
-              <Button
-                variant={config.count === 4 ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => onConfigChange({ count: 4 })}
-                className="flex-1"
-              >
-                4 beats
-              </Button>
-              <Button
-                variant={config.count === 8 ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => onConfigChange({ count: 8 })}
-                className="flex-1"
-              >
-                8 beats
-              </Button>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-sm">Audio Cue</span>
-              <Toggle
-                pressed={config.audioCue}
-                onPressedChange={(pressed) =>
-                  onConfigChange({ audioCue: pressed })
-                }
-              >
-                {config.audioCue ? 'ON' : 'OFF'}
-              </Toggle>
-            </div>
-
+      {config.enabled && (
+        <>
+          <div className="flex gap-1.5">
             <Button
-              onClick={playCountIn}
-              disabled={isCounting || !bpm}
-              className="w-full"
+              variant={config.count === 4 ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => onConfigChange({ count: 4 })}
+              className="flex-1 h-7 text-xs"
             >
-              {isCounting ? (
-                <>
-                  <Music className="mr-2 h-4 w-4 animate-pulse" />
-                  Count-In: {count}
-                </>
-              ) : (
-                'Start with Count-In'
-              )}
+              4 beats
             </Button>
-          </>
-        )}
-
-        {isCounting && (
-          <div className="text-center">
-            <Badge variant="default" className="text-2xl px-4 py-2">
-              {count}
-            </Badge>
+            <Button
+              variant={config.count === 8 ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => onConfigChange({ count: 8 })}
+              className="flex-1 h-7 text-xs"
+            >
+              8 beats
+            </Button>
           </div>
-        )}
-      </CardContent>
-    </Card>
+
+          <div className="flex items-center justify-between">
+            <span className="text-xs">Audio Cue</span>
+            <Toggle
+              pressed={config.audioCue}
+              onPressedChange={(pressed) =>
+                onConfigChange({ audioCue: pressed })
+              }
+              className="h-7 px-2 text-xs"
+            >
+              {config.audioCue ? 'ON' : 'OFF'}
+            </Toggle>
+          </div>
+
+          <Button
+            onClick={playCountIn}
+            disabled={isCounting || !bpm}
+            className="w-full h-8 text-xs"
+            size="sm"
+          >
+            {isCounting ? (
+              <>
+                <Music className="mr-1.5 h-3.5 w-3.5 animate-pulse" />
+                Count-In: {count}
+              </>
+            ) : (
+              'Start with Count-In'
+            )}
+          </Button>
+        </>
+      )}
+    </div>
   )
 }
 

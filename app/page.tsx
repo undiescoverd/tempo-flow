@@ -34,9 +34,9 @@ export default function Home() {
     <div className="min-h-screen bg-background">
       {/* Header */}
       <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/60">
-        <div className="container flex h-14 items-center justify-between px-4">
-          <h1 className="text-lg font-semibold">Tempo Flow</h1>
-          <div className="flex items-center gap-2">
+        <div className="container flex h-12 items-center justify-between px-3">
+          <h1 className="text-base font-semibold">Tempo Flow</h1>
+          <div className="flex items-center gap-1.5">
             <SongList
               onSelectSong={handleSelectSong}
               currentSongId={currentSong?.id}
@@ -48,7 +48,7 @@ export default function Home() {
       </header>
 
       {/* Main Content */}
-      <main className="container mx-auto px-4 py-6 max-w-2xl">
+      <main className="container mx-auto px-3 py-3 max-w-2xl">
         <AudioPlayer song={currentSong} />
       </main>
     </div>
