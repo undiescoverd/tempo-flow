@@ -14,6 +14,7 @@ export class AudioManager {
   private pitchShifter: PitchShifter | null = null
   private sourcePosition: number = 0
   private pitchShifterGainNode: GainNode | null = null
+  private isUpdatingRate: boolean = false
   
   // Callbacks
   private onTimeUpdate: ((time: number) => void) | null = null
@@ -51,35 +52,99 @@ export class AudioManager {
   }
   
   setPlaybackRate(rate: number): void {
-    this.playbackRate = Math.max(0.75, Math.min(1.5, rate))
-    if (this.pitchShifter) {
-      this.pitchShifter.tempo = this.playbackRate
-      this.pitchShifter.pitch = 1.0 // Maintain pitch
-    }
-    // If playing, restart with new rate
-    if (this.isPlaying) {
-      const currentTime = this.getCurrentTime()
-      this.pause()
-      this.pausedAt = currentTime
-      this.play()
+    if (this.isUpdatingRate) return
+    this.isUpdatingRate = true
+    try {
+      this.playbackRate = Math.max(0.75, Math.min(1.5, rate))
+      // Ensure context is running
+      if (this.audioContext?.state === 'suspended') {
+        // Fire-and-forget; no await to keep method sync
+        this.audioContext.resume().catch(() => {})
+      }
+
+      // If using PitchShifter and already playing, just update tempo without restarting
+      if (this.pitchShifter && this.isPlaying) {
+        this.pitchShifter.tempo = this.playbackRate
+        this.pitchShifter.pitch = 1.0 // Maintain pitch
+        return
+      }
+      
+      // For normal playback or when not playing, restart is needed
+      // If playing, restart with new rate without pausing the state
+      if (this.isPlaying) {
+        const currentTime = this.getCurrentTime()
+        
+        // Stop current playback without changing isPlaying state
+        if (this.pitchShifter && this.pitchShifterGainNode) {
+          this.pitchShifter.disconnect()
+          this.pitchShifter.off()
+          this.pitchShifter = null
+        } else if (this.sourceNode) {
+          try {
+            this.sourceNode.stop()
+          } catch (e) {
+            // Already stopped
+          }
+          this.sourceNode.disconnect()
+          this.sourceNode = null
+        }
+        if (this.pitchShifterGainNode) {
+          this.pitchShifterGainNode.disconnect()
+          this.pitchShifterGainNode = null
+        }
+        if (this.gainNode) {
+          this.gainNode.disconnect()
+        }
+        
+        // Keep isPlaying true, just restart playback from current position
+        this.pausedAt = currentTime
+        this.play(undefined, true) // Pass true to keep playing state
+      }
+    } finally {
+      this.isUpdatingRate = false
     }
   }
   
-  play(startTime?: number): void {
+  play(startTime?: number, keepPlayingState: boolean = false): void {
     if (!this.audioContext || !this.audioBuffer) return
     
     const offset = startTime ?? this.pausedAt
     this.sourcePosition = offset
     
+    // Clean up existing playback without resetting isPlaying if requested
+    if (keepPlayingState) {
+      // Clean up without calling stop() which would set isPlaying = false
+      if (this.pitchShifter && this.pitchShifterGainNode) {
+        this.pitchShifter.disconnect()
+        this.pitchShifter.off()
+        this.pitchShifter = null
+      }
+      if (this.pitchShifterGainNode) {
+        this.pitchShifterGainNode.disconnect()
+        this.pitchShifterGainNode = null
+      }
+      if (this.sourceNode) {
+        try {
+          this.sourceNode.stop()
+        } catch (e) {
+          // Already stopped
+        }
+        this.sourceNode.disconnect()
+        this.sourceNode = null
+      }
+      if (this.gainNode) {
+        this.gainNode.disconnect()
+      }
+    } else {
+      // Normal cleanup
+      this.stop()
+    }
+    
     // Use SoundTouch for pitch-preserving time-stretching if rate != 1.0
     if (Math.abs(this.playbackRate - 1.0) > 0.01) {
       // Always create a new PitchShifter instance to avoid state corruption
-      // Clean up existing source and create new PitchShifter
-      this.stop()
       this.playWithSoundTouch(offset)
     } else {
-      // Clean up existing source
-      this.stop()
       this.playNormal(offset)
     }
     

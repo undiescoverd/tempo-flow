@@ -21,6 +21,8 @@ export function useAudioPlayer() {
   const audioManagerRef = useRef<AudioManager | null>(null)
   const loopCountRef = useRef(0)
   const isPlayingRef = useRef(false)
+  const pendingRateFrameRef = useRef<number | null>(null)
+  const pendingRateRef = useRef<number | null>(null)
   
   useEffect(() => {
     // Only create AudioManager on client side
@@ -106,8 +108,17 @@ export function useAudioPlayer() {
   }, [])
   
   const setPlaybackRate = useCallback((rate: number) => {
-    audioManagerRef.current?.setPlaybackRate(rate)
-    setPlaybackState((prev) => ({ ...prev, playbackRate: rate }))
+    // Coalesce rapid updates into a single frame to avoid overlapping restarts
+    pendingRateRef.current = rate
+    if (pendingRateFrameRef.current !== null) return
+    pendingRateFrameRef.current = requestAnimationFrame(() => {
+      const r = pendingRateRef.current
+      pendingRateFrameRef.current = null
+      if (r === null) return
+      audioManagerRef.current?.setPlaybackRate(r)
+      setPlaybackState((prev) => ({ ...prev, playbackRate: r }))
+      pendingRateRef.current = null
+    })
   }, [])
   
   const setLoopPoints = useCallback((points: Partial<LoopPoints>) => {
