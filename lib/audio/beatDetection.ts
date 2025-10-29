@@ -4,6 +4,10 @@ export interface BeatDetectionResult {
   barTimes: number[] // seconds (every 4 beats)
 }
 
+// Optimize: Sample audio for faster processing (process every Nth sample)
+const PROCESSING_SAMPLE_RATE = 22050 // Lower sample rate for BPM detection (much faster)
+const MAX_SAMPLES_FOR_BPM = 44100 * 30 // Only analyze first 30 seconds for BPM detection
+
 export async function detectBeats(audioBuffer: AudioBuffer): Promise<BeatDetectionResult> {
   // Use Tone.js for BPM detection
   const bpm = await detectBPM(audioBuffer)
@@ -21,28 +25,51 @@ export async function detectBeats(audioBuffer: AudioBuffer): Promise<BeatDetecti
 }
 
 async function detectBPM(audioBuffer: AudioBuffer): Promise<number> {
-  // Use Tone.js Transport or custom algorithm
-  // Simplified: analyze peaks in frequency domain
   const sampleRate = audioBuffer.sampleRate
   const channelData = audioBuffer.getChannelData(0)
   
-  // Simple autocorrelation-based BPM detection
+  // Optimize: Downsample for faster processing
+  const downsampleFactor = Math.max(1, Math.floor(sampleRate / PROCESSING_SAMPLE_RATE))
+  const maxSamples = Math.min(channelData.length, MAX_SAMPLES_FOR_BPM)
+  const downsampledLength = Math.floor(maxSamples / downsampleFactor)
+  const downsampled: number[] = []
+  
+  // Downsample by averaging
+  for (let i = 0; i < downsampledLength; i++) {
+    let sum = 0
+    const start = i * downsampleFactor
+    const end = Math.min(start + downsampleFactor, maxSamples)
+    for (let j = start; j < end; j++) {
+      sum += Math.abs(channelData[j])
+    }
+    downsampled[i] = sum / (end - start)
+  }
+  
+  const effectiveSampleRate = sampleRate / downsampleFactor
+  
+  // Simple autocorrelation-based BPM detection (optimized)
   const minBPM = 60
   const maxBPM = 200
-  const minPeriod = Math.floor(sampleRate * 60 / maxBPM)
-  const maxPeriod = Math.floor(sampleRate * 60 / minBPM)
+  const minPeriod = Math.floor(effectiveSampleRate * 60 / maxBPM)
+  const maxPeriod = Math.floor(effectiveSampleRate * 60 / minBPM)
+  
+  // Use step size to speed up correlation computation
+  const stepSize = Math.max(1, Math.floor((maxPeriod - minPeriod) / 200))
   
   let maxCorrelation = 0
   let bestPeriod = minPeriod
   
-  for (let period = minPeriod; period <= maxPeriod; period++) {
+  for (let period = minPeriod; period <= maxPeriod; period += stepSize) {
     let correlation = 0
-    const samples = Math.floor(channelData.length / period)
+    const samples = Math.floor(downsampled.length / period)
     
-    for (let i = 0; i < samples - 1; i++) {
+    // Limit correlation computation for speed
+    const maxCorrelationSamples = Math.min(samples - 1, 100)
+    
+    for (let i = 0; i < maxCorrelationSamples; i++) {
       const offset = i * period
-      if (offset + period < channelData.length) {
-        correlation += Math.abs(channelData[offset] * channelData[offset + period])
+      if (offset + period < downsampled.length) {
+        correlation += downsampled[offset] * downsampled[offset + period]
       }
     }
     
@@ -52,7 +79,7 @@ async function detectBPM(audioBuffer: AudioBuffer): Promise<number> {
     }
   }
   
-  const bpm = Math.round((sampleRate * 60) / bestPeriod)
+  const bpm = Math.round((effectiveSampleRate * 60) / bestPeriod)
   return Math.max(minBPM, Math.min(maxBPM, bpm))
 }
 
@@ -67,41 +94,46 @@ async function detectBeatPositions(
   const beatTimes: number[] = []
   const threshold = 0.3 // energy threshold
   
-  // Calculate energy over time
+  // Optimize: Use larger windows for faster processing
   const windowSize = Math.floor(sampleRate * 0.1) // 100ms windows
   const energies: number[] = []
   
-  for (let i = 0; i < channelData.length; i += windowSize) {
+  // Calculate energy over time (optimized with fewer samples)
+  const stepSize = Math.max(1, Math.floor(windowSize / 4)) // Sample every 25ms instead of every sample
+  for (let i = 0; i < channelData.length; i += stepSize) {
     let energy = 0
-    for (let j = i; j < Math.min(i + windowSize, channelData.length); j++) {
+    const end = Math.min(i + windowSize, channelData.length)
+    for (let j = i; j < end; j++) {
       energy += channelData[j] * channelData[j]
     }
-    energies.push(energy)
+    energies.push(energy / (end - i)) // Normalize by window size
   }
   
   // Find peaks that align with expected beat positions
   let expectedBeatSample = 0
-  const tolerance = windowSize * 2
+  const tolerance = Math.floor(windowSize * 2 / stepSize) // Convert to energy array index
   
   while (expectedBeatSample < channelData.length) {
-    const windowIndex = Math.floor(expectedBeatSample / windowSize)
+    const energyIndex = Math.floor(expectedBeatSample / stepSize)
     
     // Look for peak near expected beat position
-    let bestSample = expectedBeatSample
+    let bestEnergyIndex = energyIndex
     let bestEnergy = 0
     
-    for (let offset = -tolerance; offset <= tolerance; offset += windowSize / 4) {
-      const sample = expectedBeatSample + offset
-      const idx = Math.floor(sample / windowSize)
-      
-      if (idx >= 0 && idx < energies.length && energies[idx] > bestEnergy) {
+    // Search within tolerance (optimized search range)
+    const searchStart = Math.max(0, energyIndex - tolerance)
+    const searchEnd = Math.min(energies.length - 1, energyIndex + tolerance)
+    
+    for (let idx = searchStart; idx <= searchEnd; idx++) {
+      if (energies[idx] > bestEnergy) {
         bestEnergy = energies[idx]
-        bestSample = sample
+        bestEnergyIndex = idx
       }
     }
     
     if (bestEnergy > threshold) {
-      beatTimes.push(bestSample / sampleRate)
+      // Convert back to time
+      beatTimes.push((bestEnergyIndex * stepSize) / sampleRate)
     }
     
     expectedBeatSample += beatInterval

@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Song } from '@/types/song'
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
+import { Song, CountInConfig } from '@/types/song'
 import { useAudioPlayer } from '@/lib/hooks/useAudioPlayer'
 import { useKeyboardShortcuts } from '@/lib/hooks/useKeyboardShortcuts'
 import { detectBeats } from '@/lib/audio/beatDetection'
@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Toggle } from '@/components/ui/toggle'
 import { Card, CardContent } from '@/components/ui/card'
-import { Play, Pause, SkipBack, SkipForward, Repeat } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, Repeat, Square } from 'lucide-react'
 
 interface AudioPlayerProps {
   song: Song | null
@@ -27,6 +27,7 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     loadAudio,
     play,
     pause,
+    stop,
     togglePlayPause,
     seek,
     setPlaybackRate,
@@ -43,6 +44,9 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     audioCue: true,
   })
   const [detectingBeats, setDetectingBeats] = useState(false)
+  
+  // Cache arrayBuffer conversion to avoid duplicate work
+  const arrayBufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
 
   // Load audio when song changes
   useEffect(() => {
@@ -60,15 +64,25 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
       if (!song.beatTimes || song.beatTimes.length === 0) {
         setDetectingBeats(true)
         try {
+          // Check cache first
+          let arrayBuffer = arrayBufferCacheRef.current.get(song.id)
+          if (!arrayBuffer) {
+            arrayBuffer = await song.blob.arrayBuffer()
+            arrayBufferCacheRef.current.set(song.id, arrayBuffer)
+          }
+          
+          // Reuse AudioContext from AudioManager if possible, or create new one
           const audioContext = new AudioContext()
-          const arrayBuffer = await song.blob.arrayBuffer()
           const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
           const { bpm, beatTimes, barTimes } = await detectBeats(audioBuffer)
+          
+          // Clean up AudioContext
+          await audioContext.close()
           
           setBeatTimes(beatTimes)
           setBarTimes(barTimes)
           
-          // Save to song
+          // Save to song (debounced by updateSong internally)
           await updateSong(song.id, {
             bpm,
             beatTimes,
@@ -87,6 +101,22 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
 
     loadSong()
   }, [song, loadAudio, setPlaybackRate])
+  
+  // Cleanup cache when song changes
+  useEffect(() => {
+    return () => {
+      // Clean up old cache entries (keep only current song)
+      if (song) {
+        const currentArrayBuffer = arrayBufferCacheRef.current.get(song.id)
+        arrayBufferCacheRef.current.clear()
+        if (currentArrayBuffer) {
+          arrayBufferCacheRef.current.set(song.id, currentArrayBuffer)
+        }
+      } else {
+        arrayBufferCacheRef.current.clear()
+      }
+    }
+  }, [song])
 
   // Save speed preference when it changes
   useEffect(() => {
@@ -103,44 +133,72 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     return () => clearTimeout(timeout)
   }, [playbackState.playbackRate, song])
 
+  // Memoize keyboard shortcuts callbacks
+  const handleSpeedDown = useCallback(() => {
+    const newSpeed = Math.max(75, playbackState.playbackRate * 100 - 5)
+    setPlaybackRate(newSpeed / 100)
+  }, [playbackState.playbackRate, setPlaybackRate])
+
+  const handleSpeedUp = useCallback(() => {
+    const newSpeed = Math.min(150, playbackState.playbackRate * 100 + 5)
+    setPlaybackRate(newSpeed / 100)
+  }, [playbackState.playbackRate, setPlaybackRate])
+
+  const handleSetPointA = useCallback(() => {
+    setLoopPoints({ pointA: playbackState.currentTime })
+  }, [playbackState.currentTime, setLoopPoints])
+
+  const handleSetPointB = useCallback(() => {
+    setLoopPoints({ pointB: playbackState.currentTime })
+  }, [playbackState.currentTime, setLoopPoints])
+
+  const handleToggleLoop = useCallback(() => {
+    setLoopPoints({ isActive: !loopPoints.isActive })
+  }, [loopPoints.isActive, setLoopPoints])
+
   // Keyboard shortcuts
   useKeyboardShortcuts({
     onPlayPause: togglePlayPause,
-    onSpeedDown: () => {
-      const newSpeed = Math.max(75, playbackState.playbackRate * 100 - 5)
-      setPlaybackRate(newSpeed / 100)
-    },
-    onSpeedUp: () => {
-      const newSpeed = Math.min(150, playbackState.playbackRate * 100 + 5)
-      setPlaybackRate(newSpeed / 100)
-    },
-    onSetPointA: () => {
-      setLoopPoints({ pointA: playbackState.currentTime })
-    },
-    onSetPointB: () => {
-      setLoopPoints({ pointB: playbackState.currentTime })
-    },
-    onToggleLoop: () => {
-      setLoopPoints({ isActive: !loopPoints.isActive })
-    },
+    onSpeedDown: handleSpeedDown,
+    onSpeedUp: handleSpeedUp,
+    onSetPointA: handleSetPointA,
+    onSetPointB: handleSetPointB,
+    onToggleLoop: handleToggleLoop,
     onClearLoop: clearLoop,
   })
 
-  const handlePlayFromA = () => {
+  const handlePlayFromA = useCallback(() => {
     if (loopPoints.pointA !== null) {
       play(loopPoints.pointA)
     }
-  }
+  }, [loopPoints.pointA, play])
 
-  const handlePlayFromB = () => {
+  const handlePlayFromB = useCallback(() => {
     if (loopPoints.pointB !== null) {
       play(loopPoints.pointB)
     }
-  }
+  }, [loopPoints.pointB, play])
 
-  const handleCountInStart = () => {
+  const handleCountInStart = useCallback(() => {
     play()
-  }
+  }, [play])
+  
+  // Memoize song name display
+  const songName = useMemo(() => {
+    if (!song) return ''
+    return song.customName || song.fileName.replace(/\.[^/.]+$/, '')
+  }, [song])
+  
+  // Memoize loop point setters
+  const handleSetLoopPoint = useCallback((time: number, type: 'A' | 'B') => {
+    setLoopPoints({
+      [type === 'A' ? 'pointA' : 'pointB']: time,
+    })
+  }, [setLoopPoints])
+  
+  const handleCountInConfigChange = useCallback((updates: Partial<CountInConfig>) => {
+    setCountInConfig((prev: CountInConfig) => ({ ...prev, ...updates }))
+  }, [])
 
   if (!song) {
     return (
@@ -155,7 +213,7 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
       {/* Song Info - Compact */}
       <div className="px-1">
         <h2 className="text-base font-semibold truncate">
-          {song.customName || song.fileName.replace(/\.[^/.]+$/, '')}
+          {songName}
         </h2>
         <div className="flex gap-1.5 mt-1 flex-wrap">
           {song.bpm && (
@@ -177,11 +235,7 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
           playbackState={playbackState}
           onSeek={seek}
           loopPoints={loopPoints}
-          onSetLoopPoint={(time, type) => {
-            setLoopPoints({
-              [type === 'A' ? 'pointA' : 'pointB']: time,
-            })
-          }}
+          onSetLoopPoint={handleSetLoopPoint}
           beatTimes={beatTimes}
           barTimes={barTimes}
           snapToBeat={snapToBeat}
@@ -194,14 +248,27 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
           variant="outline"
           size="icon"
           className="h-10 w-10"
-          onClick={() => seek(Math.max(0, playbackState.currentTime - 5))}
+          onClick={() => {
+            if (playbackState.duration > 0) {
+              const newTime = Math.max(0, playbackState.currentTime - 5)
+              seek(newTime)
+            }
+          }}
+          disabled={playbackState.duration === 0}
+          title="Rewind 5 seconds"
         >
           <SkipBack className="h-4 w-4" />
         </Button>
         <Button
           size="lg"
           className="w-14 h-14 rounded-full"
-          onClick={togglePlayPause}
+          onClick={() => {
+            if (playbackState.duration > 0) {
+              togglePlayPause()
+            }
+          }}
+          disabled={playbackState.duration === 0}
+          title={playbackState.isPlaying ? "Pause" : "Play"}
         >
           {playbackState.isPlaying ? (
             <Pause className="h-5 w-5" />
@@ -213,16 +280,29 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
           variant="outline"
           size="icon"
           className="h-10 w-10"
-          onClick={() =>
-            seek(
-              Math.min(
+          onClick={() => {
+            if (playbackState.duration > 0) {
+              const newTime = Math.min(
                 playbackState.duration,
                 playbackState.currentTime + 5
               )
-            )
-          }
+              seek(newTime)
+            }
+          }}
+          disabled={playbackState.duration === 0}
+          title="Forward 5 seconds"
         >
           <SkipForward className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="outline"
+          size="icon"
+          className="h-10 w-10"
+          onClick={stop}
+          disabled={playbackState.duration === 0}
+          title="Stop and reset to beginning"
+        >
+          <Square className="h-4 w-4" />
         </Button>
         {loopPoints.pointA !== null && loopPoints.pointB !== null && (
           <Button
@@ -277,9 +357,7 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
             <CardContent className="pt-3 pb-3">
               <CountIn
                 config={countInConfig}
-                onConfigChange={(updates) =>
-                  setCountInConfig({ ...countInConfig, ...updates })
-                }
+                onConfigChange={handleCountInConfigChange}
                 onStart={handleCountInStart}
                 bpm={song.bpm}
                 enabled={countInConfig.enabled}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { Song } from '@/types/song'
 import { getAllSongs, deleteSong, updateSong, saveSong } from '@/lib/storage/indexedDB'
 import { formatTime, formatFileSize, extractSongTitle } from '@/lib/utils'
@@ -71,12 +71,12 @@ export function SongList({ onSelectSong, currentSongId }: SongListProps) {
     loadSongs()
   }, [])
 
-  const loadSongs = async () => {
+  const loadSongs = useCallback(async () => {
     const allSongs = await getAllSongs()
     setSongs(allSongs)
-  }
+  }, [])
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
@@ -101,9 +101,9 @@ export function SongList({ onSelectSong, currentSongId }: SongListProps) {
       setUploading(false)
       e.target.value = '' // Reset input
     }
-  }
+  }, [onSelectSong])
 
-  const handleDelete = async () => {
+  const handleDelete = useCallback(async () => {
     if (!songToDelete) return
     try {
       await deleteSong(songToDelete.id)
@@ -114,9 +114,9 @@ export function SongList({ onSelectSong, currentSongId }: SongListProps) {
       setErrorMessage('Failed to delete song. Please try again.')
       setErrorDialogOpen(true)
     }
-  }
+  }, [loadSongs])
 
-  const handleRename = async () => {
+  const handleRename = useCallback(async () => {
     if (!songToRename || !newName.trim()) return
     try {
       await updateSong(songToRename.id, { customName: newName.trim() })
@@ -128,13 +128,76 @@ export function SongList({ onSelectSong, currentSongId }: SongListProps) {
       setErrorMessage('Failed to rename song. Please try again.')
       setErrorDialogOpen(true)
     }
-  }
+  }, [loadSongs])
 
-  const openRenameDialog = (song: Song) => {
+  const openRenameDialog = useCallback((song: Song) => {
     setSongToRename(song)
     setNewName(song.customName || extractSongTitle(song.fileName, song.metadata))
     setRenameDialogOpen(true)
-  }
+  }, [])
+
+  // Memoize song items to prevent unnecessary re-renders
+  const songItems = useMemo(() => {
+    return songs.map((song) => (
+      <Card
+        key={song.id}
+        className={`cursor-pointer transition-colors ${
+          currentSongId === song.id ? 'border-primary' : ''
+        }`}
+        onClick={() => {
+          onSelectSong(song)
+          setIsOpen(false)
+        }}
+      >
+        <CardHeader className="pb-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex-1 min-w-0 pr-2">
+              <CardTitle className="text-base truncate">
+                {song.customName ||
+                  extractSongTitle(song.fileName, song.metadata)}
+              </CardTitle>
+              <CardDescription className="flex flex-wrap gap-1.5 mt-1">
+                <Badge variant="secondary">{formatTime(song.duration)}</Badge>
+                <Badge variant="outline">{formatFileSize(song.blob.size)}</Badge>
+                {song.bpm && (
+                  <Badge variant="outline">{song.bpm} BPM</Badge>
+                )}
+              </CardDescription>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                asChild
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Button variant="ghost" size="icon" className="h-10 w-10 shrink-0 touch-manipulation">
+                  <MoreVertical className="h-5 w-5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" sideOffset={8} className="min-w-[140px]">
+                <DropdownMenuItem 
+                  onClick={() => openRenameDialog(song)}
+                  className="py-3 text-base touch-manipulation"
+                >
+                  <Edit className="mr-2 h-4 w-4" />
+                  Rename
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    setSongToDelete(song)
+                    setDeleteDialogOpen(true)
+                  }}
+                  className="text-destructive py-3 text-base touch-manipulation"
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </CardHeader>
+      </Card>
+    ))
+  }, [songs, currentSongId, onSelectSong, openRenameDialog])
 
   return (
     <>
@@ -171,65 +234,7 @@ export function SongList({ onSelectSong, currentSongId }: SongListProps) {
                 <p>No songs yet. Upload your first song to get started!</p>
               </div>
             ) : (
-              songs.map((song) => (
-                <Card
-                  key={song.id}
-                  className={`cursor-pointer transition-colors ${
-                    currentSongId === song.id ? 'border-primary' : ''
-                  }`}
-                  onClick={() => {
-                    onSelectSong(song)
-                    setIsOpen(false)
-                  }}
-                >
-                  <CardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex-1 min-w-0 pr-2">
-                        <CardTitle className="text-base truncate">
-                          {song.customName ||
-                            extractSongTitle(song.fileName, song.metadata)}
-                        </CardTitle>
-                        <CardDescription className="flex flex-wrap gap-1.5 mt-1">
-                          <Badge variant="secondary">{formatTime(song.duration)}</Badge>
-                          <Badge variant="outline">{formatFileSize(song.blob.size)}</Badge>
-                          {song.bpm && (
-                            <Badge variant="outline">{song.bpm} BPM</Badge>
-                          )}
-                        </CardDescription>
-                      </div>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          asChild
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Button variant="ghost" size="icon" className="h-10 w-10 shrink-0 touch-manipulation">
-                            <MoreVertical className="h-5 w-5" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" sideOffset={8} className="min-w-[140px]">
-                          <DropdownMenuItem 
-                            onClick={() => openRenameDialog(song)}
-                            className="py-3 text-base touch-manipulation"
-                          >
-                            <Edit className="mr-2 h-4 w-4" />
-                            Rename
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => {
-                              setSongToDelete(song)
-                              setDeleteDialogOpen(true)
-                            }}
-                            className="text-destructive py-3 text-base touch-manipulation"
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </CardHeader>
-                </Card>
-              ))
+              songItems
             )}
           </div>
         </SheetContent>

@@ -11,6 +11,10 @@ interface TempoFlowDB extends DBSchema {
 }
 
 let dbInstance: IDBPDatabase<TempoFlowDB> | null = null
+// Cache for song list to avoid repeated DB queries
+let songsCache: Song[] | null = null
+let cacheTimestamp: number = 0
+const CACHE_TTL = 5000 // 5 seconds cache TTL
 
 export async function getDB(): Promise<IDBPDatabase<TempoFlowDB>> {
   if (dbInstance) return dbInstance
@@ -27,6 +31,12 @@ export async function getDB(): Promise<IDBPDatabase<TempoFlowDB>> {
   return dbInstance
 }
 
+// Invalidate cache when songs are modified
+function invalidateCache() {
+  songsCache = null
+  cacheTimestamp = 0
+}
+
 export async function saveSong(
   blob: Blob,
   fileName: string,
@@ -39,6 +49,7 @@ export async function saveSong(
   const audioContext = new AudioContext()
   const decodedBuffer = await audioContext.decodeAudioData(audioBuffer)
   const duration = decodedBuffer.duration
+  await audioContext.close() // Clean up AudioContext
   
   const song: Song = {
     id: uuidv4(),
@@ -52,12 +63,22 @@ export async function saveSong(
   }
   
   await db.put('songs', song)
+  invalidateCache() // Invalidate cache on write
   return song
 }
 
 export async function getAllSongs(): Promise<Song[]> {
+  // Return cached result if still valid
+  const now = Date.now()
+  if (songsCache && (now - cacheTimestamp) < CACHE_TTL) {
+    return songsCache
+  }
+  
   const db = await getDB()
-  return db.getAll('songs')
+  const songs = await db.getAll('songs')
+  songsCache = songs
+  cacheTimestamp = now
+  return songs
 }
 
 export async function getSong(id: string): Promise<Song | undefined> {
@@ -71,15 +92,18 @@ export async function updateSong(id: string, updates: Partial<Song>): Promise<vo
   if (!song) throw new Error(`Song ${id} not found`)
   
   await db.put('songs', { ...song, ...updates })
+  invalidateCache() // Invalidate cache on write
 }
 
 export async function deleteSong(id: string): Promise<void> {
   const db = await getDB()
   await db.delete('songs', id)
+  invalidateCache() // Invalidate cache on write
 }
 
 export async function clearAllSongs(): Promise<void> {
   const db = await getDB()
   await db.clear('songs')
+  invalidateCache() // Invalidate cache on write
 }
 

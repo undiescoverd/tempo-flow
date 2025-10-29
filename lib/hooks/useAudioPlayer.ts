@@ -20,6 +20,7 @@ export function useAudioPlayer() {
   
   const audioManagerRef = useRef<AudioManager | null>(null)
   const loopCountRef = useRef(0)
+  const isPlayingRef = useRef(false)
   
   useEffect(() => {
     // Only create AudioManager on client side
@@ -32,6 +33,7 @@ export function useAudioPlayer() {
     })
     
     audioManagerRef.current.setOnEnded(() => {
+      isPlayingRef.current = false
       setPlaybackState((prev) => ({ ...prev, isPlaying: false }))
     })
     
@@ -79,21 +81,24 @@ export function useAudioPlayer() {
   const play = useCallback(async (startTime?: number) => {
     await audioManagerRef.current?.resume()
     audioManagerRef.current?.play(startTime)
+    isPlayingRef.current = true
     setPlaybackState((prev) => ({ ...prev, isPlaying: true }))
   }, [])
   
   const pause = useCallback(() => {
     audioManagerRef.current?.pause()
+    isPlayingRef.current = false
     setPlaybackState((prev) => ({ ...prev, isPlaying: false }))
   }, [])
   
   const togglePlayPause = useCallback(() => {
-    if (playbackState.isPlaying) {
+    // Use ref to avoid race conditions with state updates
+    if (isPlayingRef.current) {
       pause()
     } else {
       play()
     }
-  }, [playbackState.isPlaying, play, pause])
+  }, [play, pause])
   
   const seek = useCallback((time: number) => {
     audioManagerRef.current?.seek(time)
@@ -135,12 +140,19 @@ export function useAudioPlayer() {
     loopCountRef.current = 0
   }, [])
   
+  const stop = useCallback(() => {
+    audioManagerRef.current?.stop()
+    isPlayingRef.current = false
+    setPlaybackState((prev) => ({ ...prev, isPlaying: false, currentTime: 0 }))
+  }, [])
+  
   return {
     playbackState,
     loopPoints,
     loadAudio,
     play,
     pause,
+    stop,
     togglePlayPause,
     seek,
     setPlaybackRate,

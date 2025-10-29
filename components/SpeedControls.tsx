@@ -1,5 +1,6 @@
 'use client'
 
+import { memo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { Badge } from '@/components/ui/badge'
@@ -12,7 +13,7 @@ interface SpeedControlsProps {
 
 const SPEED_PRESETS = [90, 95, 100, 105, 110]
 
-export function SpeedControls({ speed, onSpeedChange }: SpeedControlsProps) {
+export const SpeedControls = memo(function SpeedControls({ speed, onSpeedChange }: SpeedControlsProps) {
   return (
     <Card>
       <CardContent className="pt-3 pb-3 space-y-2">
@@ -54,5 +55,5 @@ export function SpeedControls({ speed, onSpeedChange }: SpeedControlsProps) {
       </CardContent>
     </Card>
   )
-}
+})
 

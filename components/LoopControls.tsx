@@ -1,5 +1,6 @@
 'use client'
 
+import { memo } from 'react'
 import { LoopPoints } from '@/types/song'
 import { formatTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -16,7 +17,7 @@ interface LoopControlsProps {
   onPlayFromB: () => void
 }
 
-export function LoopControls({
+export const LoopControls = memo(function LoopControls({
   loopPoints,
   onToggleLoop,
   onClearLoop,
@@ -100,5 +101,5 @@ export function LoopControls({
       </CardContent>
     </Card>
   )
-}
+})
 

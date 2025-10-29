@@ -73,18 +73,10 @@ export class AudioManager {
     
     // Use SoundTouch for pitch-preserving time-stretching if rate != 1.0
     if (Math.abs(this.playbackRate - 1.0) > 0.01) {
-      // If PitchShifter exists but is disconnected, reconnect it
-      if (this.pitchShifter && this.pitchShifterGainNode) {
-        // Update position if needed
-        this.pitchShifter.percentagePlayed = (offset / this.audioBuffer.duration) * 100
-        this.pitchShifter.connect(this.pitchShifterGainNode)
-        this.isPlaying = true
-        this.startTime = this.audioContext.currentTime - offset
-      } else {
-        // Clean up existing source and create new PitchShifter
-        this.stop()
-        this.playWithSoundTouch(offset)
-      }
+      // Always create a new PitchShifter instance to avoid state corruption
+      // Clean up existing source and create new PitchShifter
+      this.stop()
+      this.playWithSoundTouch(offset)
     } else {
       // Clean up existing source
       this.stop()
@@ -120,25 +112,35 @@ export class AudioManager {
   private playWithSoundTouch(offset: number): void {
     if (!this.audioContext || !this.audioBuffer) return
     
+    // Validate audio buffer
+    if (this.audioBuffer.duration <= 0 || !this.audioBuffer.length) {
+      console.error('Invalid audio buffer')
+      return
+    }
+    
+    // Ensure AudioContext is running before creating PitchShifter
+    if (this.audioContext.state === 'suspended') {
+      this.audioContext.resume()
+    }
+    
     // Initialize PitchShifter for pitch-preserving time-stretching
     const bufferSize = 4096
     this.pitchShifter = new PitchShifter(this.audioContext, this.audioBuffer, bufferSize)
+    
+    // Set properties before connecting to ensure proper initialization
     this.pitchShifter.tempo = this.playbackRate
     this.pitchShifter.pitch = 1.0 // Maintain pitch
     
-    // Set starting position
-    this.pitchShifter.percentagePlayed = (offset / this.audioBuffer.duration) * 100
+    // Set starting position before connecting
+    // Ensure percentage is valid (between 0 and 100)
+    const percentage = Math.max(0, Math.min(100, (offset / this.audioBuffer.duration) * 100))
+    this.pitchShifter.percentagePlayed = percentage
     
     // Create gain node for volume control
     this.pitchShifterGainNode = this.audioContext.createGain()
     this.gainNode = this.audioContext.createGain()
     
-    // Connect pitch shifter to gain node to destination (this starts playback)
-    this.pitchShifter.connect(this.pitchShifterGainNode)
-    this.pitchShifterGainNode.connect(this.gainNode)
-    this.gainNode.connect(this.audioContext.destination)
-    
-    // Handle playback events
+    // Handle playback events before connecting (so events are registered)
     this.pitchShifter.on('play', (detail: any) => {
       if (this.onTimeUpdate) {
         this.onTimeUpdate(detail.timePlayed)
@@ -151,6 +153,12 @@ export class AudioManager {
       this.onEnded?.()
     })
     
+    // Connect pitch shifter to gain node to destination (this starts playback)
+    // Do this last after all initialization
+    this.pitchShifter.connect(this.pitchShifterGainNode)
+    this.pitchShifterGainNode.connect(this.gainNode)
+    this.gainNode.connect(this.audioContext.destination)
+    
     // Start playback from offset
     this.sourcePosition = offset
     this.startTime = this.audioContext.currentTime - offset
@@ -161,12 +169,26 @@ export class AudioManager {
     
     const currentTime = this.getCurrentTime()
     
-    // For PitchShifter, disconnect to pause
+    // For PitchShifter, disconnect to pause (but keep it alive for resuming)
     if (this.pitchShifter && this.pitchShifterGainNode) {
       this.pitchShifter.disconnect()
+      // Update pausedAt based on current playback position
+      const percentage = this.pitchShifter.percentagePlayed
+      this.pausedAt = (percentage / 100) * this.getDuration()
     } else {
       // For normal playback, stop the source
-      this.stop()
+      if (this.sourceNode) {
+        try {
+          this.sourceNode.stop()
+        } catch (e) {
+          // Already stopped
+        }
+        this.sourceNode.disconnect()
+        this.sourceNode = null
+      }
+      if (this.gainNode) {
+        this.gainNode.disconnect()
+      }
     }
     
     this.isPlaying = false
@@ -200,30 +222,45 @@ export class AudioManager {
       this.gainNode.disconnect()
     }
     this.isPlaying = false
+    this.pausedAt = 0 // Reset to beginning
   }
   
   seek(time: number): void {
     const wasPlaying = this.isPlaying
-    this.pause()
+    const duration = this.getDuration()
+    const seekTime = Math.max(0, Math.min(duration, time))
     
-    if (this.pitchShifter) {
-      // For PitchShifter, set percentage and reconnect if playing
-      this.pitchShifter.percentagePlayed = (time / this.getDuration()) * 100
-      this.pausedAt = time
-      if (wasPlaying) {
-        // Reconnect to resume playback
-        if (this.pitchShifterGainNode) {
-          this.pitchShifter.connect(this.pitchShifterGainNode)
-          this.isPlaying = true
-          this.startTime = this.audioContext!.currentTime - time
+    // Stop current playback
+    if (this.isPlaying) {
+      if (this.pitchShifter && this.pitchShifterGainNode) {
+        this.pitchShifter.disconnect()
+        this.pitchShifter.off()
+        this.pitchShifter = null
+      } else if (this.sourceNode) {
+        try {
+          this.sourceNode.stop()
+        } catch (e) {
+          // Already stopped
         }
+        this.sourceNode.disconnect()
+        this.sourceNode = null
       }
-    } else {
-      // For normal playback
-      this.pausedAt = Math.max(0, Math.min(this.getDuration(), time))
-      if (wasPlaying) {
-        this.play()
+      if (this.pitchShifterGainNode) {
+        this.pitchShifterGainNode.disconnect()
+        this.pitchShifterGainNode = null
       }
+      if (this.gainNode) {
+        this.gainNode.disconnect()
+      }
+      this.isPlaying = false
+    }
+    
+    // Set new position
+    this.pausedAt = seekTime
+    
+    // Resume playback if it was playing
+    if (wasPlaying) {
+      this.play()
     }
   }
   
