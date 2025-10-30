@@ -4,11 +4,13 @@ import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { Song, CountInConfig } from '@/types/song'
 import { useAudioPlayer } from '@/lib/hooks/useAudioPlayer'
 import { useKeyboardShortcuts } from '@/lib/hooks/useKeyboardShortcuts'
+import { useAnnouncer } from '@/lib/hooks/useScreenReaderAnnouncement'
 import { detectBeats } from '@/lib/audio/beatDetection'
 import { updateSong } from '@/lib/storage/indexedDB'
+import { LRUCache } from '@/lib/utils/lruCache'
+import { sanitizeFileName } from '@/lib/utils/security'
 import { Waveform } from './Waveform'
 import { SpeedControls } from './SpeedControls'
-import { LoopControls } from './LoopControls'
 import { CountIn } from './CountIn'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -44,9 +46,38 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     audioCue: true,
   })
   const [detectingBeats, setDetectingBeats] = useState(false)
-  
-  // Cache arrayBuffer conversion to avoid duplicate work
-  const arrayBufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
+
+  // Screen reader announcements
+  const announce = useAnnouncer()
+
+  // Cache arrayBuffer conversion with LRU eviction (max 5 items)
+  const arrayBufferCacheRef = useRef<LRUCache<string, ArrayBuffer>>(new LRUCache(5))
+
+  // Announce playback state changes
+  useEffect(() => {
+    if (playbackState.isPlaying) {
+      announce('Playback started', 'polite')
+    } else if (playbackState.currentTime > 0 && playbackState.duration > 0) {
+      announce('Playback paused', 'polite')
+    }
+  }, [playbackState.isPlaying, announce])
+
+  // Announce song changes
+  useEffect(() => {
+    if (song) {
+      const title = song.customName || song.fileName.replace(/\.[^/.]+$/, '')
+      announce(`Now playing: ${sanitizeFileName(title)}`, 'polite')
+    }
+  }, [song?.id, announce])
+
+  // Announce loop state changes
+  useEffect(() => {
+    if (loopPoints.isActive && loopPoints.pointA !== null && loopPoints.pointB !== null) {
+      announce('Loop enabled', 'polite')
+    } else if (!loopPoints.isActive && loopPoints.pointA !== null && loopPoints.pointB !== null) {
+      announce('Loop disabled', 'polite')
+    }
+  }, [loopPoints.isActive, announce])
 
   // Load audio when song changes
   useEffect(() => {
@@ -54,7 +85,7 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
 
     const loadSong = async () => {
       await loadAudio(song.blob)
-      
+
       // Load saved speed preference
       if (song.savedSpeed !== 100) {
         setPlaybackRate(song.savedSpeed / 100)
@@ -101,22 +132,14 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
 
     loadSong()
   }, [song, loadAudio, setPlaybackRate])
-  
-  // Cleanup cache when song changes
+
+  // Cleanup cache on component unmount
   useEffect(() => {
     return () => {
-      // Clean up old cache entries (keep only current song)
-      if (song) {
-        const currentArrayBuffer = arrayBufferCacheRef.current.get(song.id)
-        arrayBufferCacheRef.current.clear()
-        if (currentArrayBuffer) {
-          arrayBufferCacheRef.current.set(song.id, currentArrayBuffer)
-        }
-      } else {
-        arrayBufferCacheRef.current.clear()
-      }
+      // Clear all cached arrayBuffers on unmount to free memory
+      arrayBufferCacheRef.current.clear()
     }
-  }, [song])
+  }, [])
 
   // Save speed preference when it changes
   useEffect(() => {
@@ -167,26 +190,15 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     onClearLoop: clearLoop,
   })
 
-  const handlePlayFromA = useCallback(() => {
-    if (loopPoints.pointA !== null) {
-      play(loopPoints.pointA)
-    }
-  }, [loopPoints.pointA, play])
-
-  const handlePlayFromB = useCallback(() => {
-    if (loopPoints.pointB !== null) {
-      play(loopPoints.pointB)
-    }
-  }, [loopPoints.pointB, play])
-
   const handleCountInStart = useCallback(() => {
     play()
   }, [play])
   
-  // Memoize song name display
+  // Memoize song name display with sanitization
   const songName = useMemo(() => {
     if (!song) return ''
-    return song.customName || song.fileName.replace(/\.[^/.]+$/, '')
+    const name = song.customName || song.fileName.replace(/\.[^/.]+$/, '')
+    return sanitizeFileName(name)
   }, [song])
   
   // Memoize loop point setters
@@ -212,124 +224,144 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
     <div className="space-y-2">
       {/* Song Info - Compact */}
       <div className="px-1">
-        <h2 className="text-base font-semibold truncate">
+        <h2 className="text-base font-semibold truncate" id="current-song-title">
           {songName}
         </h2>
-        <div className="flex gap-1.5 mt-1 flex-wrap">
+        <div className="flex gap-1.5 mt-1 flex-wrap" role="status" aria-label="Song information">
           {song.bpm && (
-            <Badge variant="secondary" className="text-xs py-0">{song.bpm} BPM</Badge>
+            <Badge variant="secondary" className="text-xs py-0" aria-label={`Tempo: ${song.bpm} beats per minute`}>
+              {song.bpm} BPM
+            </Badge>
           )}
           {detectingBeats && (
-            <Badge variant="outline" className="text-xs py-0">Detecting beats...</Badge>
+            <Badge variant="outline" className="text-xs py-0" aria-live="polite">
+              Detecting beats...
+            </Badge>
           )}
-          <Badge variant="outline" className="text-xs py-0">
+          <Badge
+            variant="outline"
+            className="text-xs py-0"
+            role="status"
+            aria-label={`Playback speed: ${Math.round(playbackState.playbackRate * 100)} percent`}
+          >
             {Math.round(playbackState.playbackRate * 100)}%
           </Badge>
         </div>
       </div>
 
-      {/* Waveform */}
-      {song && (
-        <Waveform
-          audioBlob={song.blob}
-          playbackState={playbackState}
-          onSeek={seek}
-          loopPoints={loopPoints}
-          onSetLoopPoint={handleSetLoopPoint}
-          beatTimes={beatTimes}
-          barTimes={barTimes}
-          snapToBeat={snapToBeat}
-        />
-      )}
-
-      {/* Playback Controls - Right under waveform */}
-      <div className="flex items-center justify-center gap-2 py-2">
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-10 w-10"
-          onClick={() => {
-            if (playbackState.duration > 0) {
-              const newTime = Math.max(0, playbackState.currentTime - 5)
-              seek(newTime)
-            }
-          }}
-          disabled={playbackState.duration === 0}
-          title="Rewind 5 seconds"
-        >
-          <SkipBack className="h-4 w-4" />
-        </Button>
-        <Button
-          size="lg"
-          className="w-14 h-14 rounded-full"
-          onClick={() => {
-            if (playbackState.duration > 0) {
-              togglePlayPause()
-            }
-          }}
-          disabled={playbackState.duration === 0}
-          title={playbackState.isPlaying ? "Pause" : "Play"}
-        >
-          {playbackState.isPlaying ? (
-            <Pause className="h-5 w-5" />
-          ) : (
-            <Play className="h-5 w-5" />
+      {/* Waveform & Playback Controls */}
+      <Card>
+        <CardContent className="pt-3 pb-3 space-y-2">
+          {song && (
+            <Waveform
+              audioBlob={song.blob}
+              playbackState={playbackState}
+              onSeek={seek}
+              loopPoints={loopPoints}
+              onSetLoopPoint={handleSetLoopPoint}
+              beatTimes={beatTimes}
+              barTimes={barTimes}
+              snapToBeat={snapToBeat}
+            />
           )}
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-10 w-10"
-          onClick={() => {
-            if (playbackState.duration > 0) {
-              const newTime = Math.min(
-                playbackState.duration,
-                playbackState.currentTime + 5
-              )
-              seek(newTime)
-            }
-          }}
-          disabled={playbackState.duration === 0}
-          title="Forward 5 seconds"
-        >
-          <SkipForward className="h-4 w-4" />
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-10 w-10"
-          onClick={stop}
-          disabled={playbackState.duration === 0}
-          title="Stop and reset to beginning"
-        >
-          <Square className="h-4 w-4" />
-        </Button>
-        {loopPoints.pointA !== null && loopPoints.pointB !== null && (
-          <Button
-            variant={loopPoints.isActive ? "default" : "outline"}
-            size="icon"
-            className="h-10 w-10"
-            onClick={() => setLoopPoints({ isActive: !loopPoints.isActive })}
-            title="Toggle A-B Loop"
+
+          {/* Playback Controls */}
+          <div
+            className="flex items-center justify-center gap-2 pt-1"
+            role="group"
+            aria-label="Playback controls"
           >
-            <Repeat className={`h-4 w-4 ${loopPoints.isActive ? 'animate-pulse' : ''}`} />
-          </Button>
-        )}
-      </div>
+            {loopPoints.pointA !== null && loopPoints.pointB !== null && (
+              <Button
+                variant={loopPoints.isActive ? "default" : "outline"}
+                size="icon"
+                className="h-10 w-10"
+                onClick={() => setLoopPoints({ isActive: !loopPoints.isActive })}
+                aria-label={loopPoints.isActive ? "Disable A-B loop" : "Enable A-B loop"}
+                aria-pressed={loopPoints.isActive}
+                title="Toggle A-B Loop"
+              >
+                <Repeat className={`h-4 w-4 ${loopPoints.isActive ? 'animate-pulse' : ''}`} aria-hidden="true" />
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-10 w-10"
+              onClick={() => {
+                if (playbackState.duration > 0) {
+                  const newTime = Math.max(0, playbackState.currentTime - 5)
+                  seek(newTime)
+                  announce('Rewound 5 seconds', 'polite')
+                }
+              }}
+              disabled={playbackState.duration === 0}
+              aria-label="Rewind 5 seconds"
+              title="Rewind 5 seconds"
+            >
+              <SkipBack className="h-4 w-4" aria-hidden="true" />
+            </Button>
+            <Button
+              size="lg"
+              className="w-14 h-14 rounded-full"
+              onClick={() => {
+                if (playbackState.duration > 0) {
+                  togglePlayPause()
+                }
+              }}
+              disabled={playbackState.duration === 0}
+              aria-label={playbackState.isPlaying ? "Pause playback" : "Play audio"}
+              aria-pressed={playbackState.isPlaying}
+              title={playbackState.isPlaying ? "Pause" : "Play"}
+            >
+              {playbackState.isPlaying ? (
+                <Pause className="h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Play className="h-5 w-5" aria-hidden="true" />
+              )}
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-10 w-10"
+              onClick={() => {
+                if (playbackState.duration > 0) {
+                  const newTime = Math.min(
+                    playbackState.duration,
+                    playbackState.currentTime + 5
+                  )
+                  seek(newTime)
+                  announce('Skipped forward 5 seconds', 'polite')
+                }
+              }}
+              disabled={playbackState.duration === 0}
+              aria-label="Skip forward 5 seconds"
+              title="Forward 5 seconds"
+            >
+              <SkipForward className="h-4 w-4" aria-hidden="true" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-10 w-10"
+              onClick={() => {
+                stop()
+                announce('Playback stopped', 'polite')
+              }}
+              disabled={playbackState.duration === 0}
+              aria-label="Stop playback and reset to beginning"
+              title="Stop and reset to beginning"
+            >
+              <Square className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Speed Controls - Compact */}
       <SpeedControls
         speed={playbackState.playbackRate * 100}
         onSpeedChange={(speed) => setPlaybackRate(speed / 100)}
-      />
-
-      {/* Loop Controls - Compact */}
-      <LoopControls
-        loopPoints={loopPoints}
-        onToggleLoop={(active) => setLoopPoints({ isActive: active })}
-        onClearLoop={clearLoop}
-        onPlayFromA={handlePlayFromA}
-        onPlayFromB={handlePlayFromB}
       />
 
       {/* Secondary Controls - Compact Row */}
@@ -338,12 +370,20 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
         <Card>
           <CardContent className="pt-3 pb-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium">Snap to Beat</span>
+              <span className="text-xs font-medium" id="snap-to-beat-label">
+                Snap to Beat
+              </span>
               <Toggle
                 pressed={snapToBeat}
-                onPressedChange={setSnapToBeat}
+                onPressedChange={(pressed) => {
+                  setSnapToBeat(pressed)
+                  announce(pressed ? 'Snap to beat enabled' : 'Snap to beat disabled', 'polite')
+                }}
                 disabled={beatTimes.length === 0}
                 className="h-7 px-2 text-xs"
+                aria-label="Toggle snap to beat"
+                aria-labelledby="snap-to-beat-label"
+                aria-pressed={snapToBeat}
               >
                 {snapToBeat ? 'ON' : 'OFF'}
               </Toggle>

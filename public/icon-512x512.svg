@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background -->
+  <rect width="512" height="512" fill="#0a0a0a" rx="51.2"/>
+
+  <!-- Musical note icon -->
+  <g transform="translate(153.6, 102.4)">
+    <!-- Note stem -->
+    <rect x="76.8" y="0" width="30.72" height="256" fill="#ffffff" rx="10.24"/>
+
+    <!-- Note head -->
+    <ellipse cx="51.2" cy="256" rx="51.2" ry="38.4" fill="#ffffff"/>
+
+    <!-- Speed lines -->
+    <line x1="-25.6" y1="76.8" x2="25.6" y2="76.8"
+          stroke="#ffffff" stroke-width="10.24" stroke-linecap="round" opacity="0.7"/>
+    <line x1="-25.6" y1="128" x2="40.96" y2="128"
+          stroke="#ffffff" stroke-width="10.24" stroke-linecap="round" opacity="0.7"/>
+    <line x1="-25.6" y1="179.2" x2="25.6" y2="179.2"
+          stroke="#ffffff" stroke-width="10.24" stroke-linecap="round" opacity="0.7"/>
+  </g>
+
+  <!-- Text label -->
+  <text x="256" y="435.2"
+        font-family="Arial, sans-serif"
+        font-size="61.44"
+        font-weight="bold"
+        fill="#ffffff"
+        text-anchor="middle">TEMPO FLOW</text>
+</svg>

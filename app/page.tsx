@@ -7,6 +7,7 @@ import { SongList } from '@/components/SongList'
 import { AudioPlayer } from '@/components/AudioPlayer'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { HelpPopover } from '@/components/HelpPopover'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 export default function Home() {
   const [currentSong, setCurrentSong] = useState<Song | null>(null)
@@ -31,26 +32,28 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/60">
-        <div className="container flex h-12 items-center justify-between px-3">
-          <h1 className="text-base font-semibold">Tempo Flow</h1>
-          <div className="flex items-center gap-1.5">
-            <SongList
-              onSelectSong={handleSelectSong}
-              currentSongId={currentSong?.id}
-            />
-            <HelpPopover />
-            <ThemeToggle />
+    <ErrorBoundary>
+      <div className="min-h-screen bg-background">
+        {/* Header */}
+        <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/60">
+          <div className="container flex h-12 items-center justify-between px-3">
+            <h1 className="text-base font-semibold">Tempo Flow</h1>
+            <div className="flex items-center gap-1.5">
+              <SongList
+                onSelectSong={handleSelectSong}
+                currentSongId={currentSong?.id}
+              />
+              <HelpPopover />
+              <ThemeToggle />
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Main Content */}
-      <main className="container mx-auto px-3 py-3 max-w-2xl">
-        <AudioPlayer song={currentSong} />
-      </main>
-    </div>
+        {/* Main Content */}
+        <main className="container mx-auto px-3 py-3 max-w-2xl">
+          <AudioPlayer song={currentSong} />
+        </main>
+      </div>
+    </ErrorBoundary>
   )
 }

@@ -3,12 +3,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
 import WaveSurfer from 'wavesurfer.js'
+import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js'
 import { PlaybackState, LoopPoints } from '@/types/song'
 import { formatTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Badge } from '@/components/ui/badge'
 import { ZoomIn, ZoomOut } from 'lucide-react'
+
+// Type guard for checking if an error has a 'name' property
+function hasName(error: unknown): error is { name: string } {
+  return typeof error === 'object' && error !== null && 'name' in error
+}
+
+// Type guard for checking if an error has a 'message' property
+function hasMessage(error: unknown): error is { message: string } {
+  return typeof error === 'object' && error !== null && 'message' in error
+}
+
+// Type for RegionsPlugin instance (from wavesurfer.js)
+type RegionsPluginInstance = ReturnType<typeof RegionsPlugin.create>
 
 interface WaveformProps {
   audioBlob: Blob
@@ -33,6 +47,7 @@ export function Waveform({
 }: WaveformProps) {
   const waveformRef = useRef<HTMLDivElement>(null)
   const wavesurferRef = useRef<WaveSurfer | null>(null)
+  const regionsPluginRef = useRef<RegionsPluginInstance | null>(null)
   const [zoom, setZoom] = useState(50)
   const [isSettingLoopPoint, setIsSettingLoopPoint] = useState<'A' | 'B' | null>(null)
   const [loading, setLoading] = useState(true)
@@ -81,6 +96,10 @@ export function Waveform({
     setLoading(true)
     setError(null)
 
+    // Create regions plugin
+    const regions = RegionsPlugin.create()
+    regionsPluginRef.current = regions
+
     const wavesurfer = WaveSurfer.create({
       container: waveformRef.current,
       waveColor: waveColor,
@@ -94,6 +113,7 @@ export function Waveform({
       barRadius: 2,
       interact: true,
       dragToSeek: true,
+      plugins: [regions],
     })
 
     wavesurferRef.current = wavesurfer
@@ -102,9 +122,11 @@ export function Waveform({
     const url = URL.createObjectURL(audioBlob)
     let isDestroyed = false
 
-    wavesurfer.load(url).catch((err: any) => {
+    wavesurfer.load(url).catch((err: unknown) => {
       // Ignore abort errors during cleanup
-      if (!isDestroyed && err?.name !== 'AbortError' && err?.message !== 'signal is aborted without reason') {
+      const isAbortError = hasName(err) && err.name === 'AbortError'
+      const isAbortMessage = hasMessage(err) && err.message === 'signal is aborted without reason'
+      if (!isDestroyed && !isAbortError && !isAbortMessage) {
         setError('Failed to load waveform')
         setLoading(false)
       }
@@ -122,11 +144,13 @@ export function Waveform({
       }
     })
 
-    wavesurfer.on('error', (error: any) => {
+    wavesurfer.on('error', (error: unknown) => {
       if (isDestroyed) return
       setLoading(false)
       // Only show error if it's not an abort error (common during cleanup)
-      if (error?.name !== 'AbortError' && error?.message !== 'signal is aborted without reason') {
+      const isAbortError = hasName(error) && error.name === 'AbortError'
+      const isAbortMessage = hasMessage(error) && error.message === 'signal is aborted without reason'
+      if (!isAbortError && !isAbortMessage) {
         setError('Failed to load waveform')
       }
     })
@@ -210,9 +234,9 @@ export function Waveform({
       handleInteraction()
       handleLoopPointClick()
     })
-    
-    // Handle seek events (when dragging playhead)
-    wavesurfer.on('seek', () => {
+
+    // Handle drag events (when dragging playhead)
+    wavesurfer.on('drag', () => {
       handleInteraction()
     })
 
@@ -237,9 +261,11 @@ export function Waveform({
       // Destroy with error handling
       try {
         wavesurfer.destroy()
-      } catch (e: any) {
+      } catch (e: unknown) {
         // Ignore AbortError and other cleanup errors
-        if (e?.name !== 'AbortError' && e?.message !== 'signal is aborted without reason') {
+        const isAbortError = hasName(e) && e.name === 'AbortError'
+        const isAbortMessage = hasMessage(e) && e.message === 'signal is aborted without reason'
+        if (!isAbortError && !isAbortMessage) {
           console.warn('Error destroying waveform:', e)
         }
       }
@@ -323,13 +349,54 @@ export function Waveform({
   useEffect(() => {
     if (!wavesurferRef.current || loading || isDestroyingRef.current) return
     try {
-      wavesurferRef.current.setWaveColor(waveColor)
-      wavesurferRef.current.setProgressColor(progressColor)
-      wavesurferRef.current.setCursorColor(cursorColor)
+      wavesurferRef.current.setOptions({
+        waveColor: waveColor,
+        progressColor: progressColor,
+        cursorColor: cursorColor,
+      })
     } catch (e) {
       // Ignore errors if waveform isn't ready
     }
   }, [waveColor, progressColor, cursorColor, loading])
+
+  // Update loop region visualization
+  useEffect(() => {
+    if (!regionsPluginRef.current || loading || isDestroyingRef.current || playbackState.duration === 0) return
+
+    try {
+      // Clear existing regions
+      regionsPluginRef.current.clearRegions()
+
+      // Add loop region if both points are set
+      if (loopPoints.pointA !== null && loopPoints.pointB !== null) {
+        const start = Math.min(loopPoints.pointA, loopPoints.pointB)
+        const end = Math.max(loopPoints.pointA, loopPoints.pointB)
+
+        regionsPluginRef.current.addRegion({
+          id: 'loop-region',
+          start: start,
+          end: end,
+          color: loopPoints.isActive
+            ? (mounted && theme === 'dark' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(34, 197, 94, 0.15)')
+            : (mounted && theme === 'dark' ? 'rgba(100, 116, 139, 0.2)' : 'rgba(148, 163, 184, 0.15)'),
+          drag: true,
+          resize: true,
+        })
+
+        // Listen for region updates to update loop points
+        const regions = regionsPluginRef.current.getRegions()
+        const region = regions.find((r) => r.id === 'loop-region')
+        if (region) {
+          region.on('update-end', () => {
+            onSetLoopPoint(region.start, 'A')
+            onSetLoopPoint(region.end, 'B')
+          })
+        }
+      }
+    } catch (e) {
+      // Ignore errors
+    }
+  }, [loopPoints, loading, playbackState.duration, theme, mounted, onSetLoopPoint])
 
   const handleZoomIn = () => {
     setZoom((prev) => Math.min(prev + 10, 200))
@@ -342,44 +409,72 @@ export function Waveform({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5" role="group" aria-label="Loop point controls">
           <Button
             variant="outline"
             size="sm"
             onClick={() => setIsSettingLoopPoint(isSettingLoopPoint === 'A' ? null : 'A')}
             className={`h-7 text-xs ${isSettingLoopPoint === 'A' ? 'bg-green-500/10' : ''}`}
+            aria-label={isSettingLoopPoint === 'A' ? 'Cancel setting loop in-point' : 'Set loop in-point'}
+            aria-pressed={isSettingLoopPoint === 'A'}
+            title="Set In-point (I)"
           >
-            Set A
+            Set In (I)
           </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={() => setIsSettingLoopPoint(isSettingLoopPoint === 'B' ? null : 'B')}
             className={`h-7 text-xs ${isSettingLoopPoint === 'B' ? 'bg-red-500/10' : ''}`}
+            aria-label={isSettingLoopPoint === 'B' ? 'Cancel setting loop out-point' : 'Set loop out-point'}
+            aria-pressed={isSettingLoopPoint === 'B'}
+            title="Set Out-point (O)"
           >
-            Set B
+            Set Out (O)
           </Button>
         </div>
-        <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon" onClick={handleZoomOut} className="h-7 w-7">
-            <ZoomOut className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-1" role="group" aria-label="Waveform zoom controls">
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={handleZoomOut}
+            className="h-7 w-7"
+            aria-label="Zoom out waveform"
+          >
+            <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
-          <Button variant="outline" size="icon" onClick={handleZoomIn} className="h-7 w-7">
-            <ZoomIn className="h-3.5 w-3.5" />
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={handleZoomIn}
+            className="h-7 w-7"
+            aria-label="Zoom in waveform"
+          >
+            <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
       </div>
       {loading && (
-        <div className="h-[120px] flex items-center justify-center">
+        <div className="h-[120px] flex items-center justify-center" role="status" aria-live="polite">
           <div className="text-xs text-muted-foreground">Loading waveform...</div>
         </div>
       )}
       {error && (
-        <div className="h-[120px] flex items-center justify-center">
+        <div className="h-[120px] flex items-center justify-center" role="alert" aria-live="assertive">
           <div className="text-xs text-destructive">{error}</div>
         </div>
       )}
-      <div ref={waveformRef} className="w-full" />
+      <div
+        ref={waveformRef}
+        className="w-full"
+        role="slider"
+        aria-label="Audio waveform seek control"
+        aria-valuemin={0}
+        aria-valuemax={playbackState.duration}
+        aria-valuenow={playbackState.currentTime}
+        aria-valuetext={`${formatTime(playbackState.currentTime)} of ${formatTime(playbackState.duration)}`}
+        tabIndex={0}
+      />
       <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
         <span>{formatTime(playbackState.currentTime)}</span>
         <span>{formatTime(playbackState.duration)}</span>
@@ -393,11 +488,19 @@ export function Waveform({
         className="w-full h-1"
       />
       {loopPoints.pointA !== null && loopPoints.pointB !== null && (
-        <div className="flex gap-1.5 text-xs px-1">
-          <Badge variant="outline" className="bg-green-500/10 text-xs py-0">
+        <div className="flex gap-1.5 text-xs px-1" role="status" aria-label="Loop points">
+          <Badge
+            variant="outline"
+            className="bg-green-500/10 text-xs py-0"
+            aria-label={`Loop in-point at ${formatTime(loopPoints.pointA)}`}
+          >
             A: {formatTime(loopPoints.pointA)}
           </Badge>
-          <Badge variant="outline" className="bg-red-500/10 text-xs py-0">
+          <Badge
+            variant="outline"
+            className="bg-red-500/10 text-xs py-0"
+            aria-label={`Loop out-point at ${formatTime(loopPoints.pointB)}`}
+          >
             B: {formatTime(loopPoints.pointB)}
           </Badge>
         </div>

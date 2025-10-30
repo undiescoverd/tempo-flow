@@ -1,6 +1,23 @@
 import { PlaybackState, LoopPoints } from '@/types/song'
 import { PitchShifter } from 'soundtouchjs'
 
+// Type declarations for vendor prefixes
+declare global {
+  interface Window {
+    webkitAudioContext?: typeof AudioContext
+  }
+}
+
+// Type guard for checking if an error is a DOMException
+function isDOMException(error: unknown): error is DOMException {
+  return error instanceof DOMException
+}
+
+// Type guard for checking if an object has a 'name' property
+function hasName(error: unknown): error is { name: string } {
+  return typeof error === 'object' && error !== null && 'name' in error
+}
+
 export class AudioManager {
   private audioContext: AudioContext | null = null
   private sourceNode: AudioBufferSourceNode | null = null
@@ -22,7 +39,10 @@ export class AudioManager {
   
   constructor() {
     if (typeof window !== 'undefined') {
-      this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext
+      if (AudioContextClass) {
+        this.audioContext = new AudioContextClass()
+      }
     }
   }
   
@@ -31,8 +51,15 @@ export class AudioManager {
       // Reinitialize AudioContext if it was destroyed
       if (typeof window !== 'undefined') {
         try {
-          this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
-        } catch (e) {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext
+          if (!AudioContextClass) {
+            throw new Error('AudioContext not supported by this browser')
+          }
+          this.audioContext = new AudioContextClass()
+        } catch (error: unknown) {
+          if (error instanceof Error) {
+            throw error
+          }
           throw new Error('Failed to create AudioContext')
         }
       } else {
@@ -43,11 +70,12 @@ export class AudioManager {
     try {
       const arrayBuffer = await blob.arrayBuffer()
       this.audioBuffer = await this.audioContext.decodeAudioData(arrayBuffer)
-    } catch (e: any) {
+    } catch (error: unknown) {
       // Ignore abort errors during cleanup
-      if (e?.name !== 'AbortError') {
-        throw new Error('Failed to decode audio data')
+      if (hasName(error) && error.name === 'AbortError') {
+        return
       }
+      throw new Error('Failed to decode audio data')
     }
   }
   
@@ -231,15 +259,18 @@ export class AudioManager {
   
   pause(): void {
     if (!this.isPlaying) return
-    
+
     const currentTime = this.getCurrentTime()
-    
-    // For PitchShifter, disconnect to pause (but keep it alive for resuming)
+
+    // For PitchShifter, fully clean up and save position
     if (this.pitchShifter && this.pitchShifterGainNode) {
       this.pitchShifter.disconnect()
-      // Update pausedAt based on current playback position
-      const percentage = this.pitchShifter.percentagePlayed
-      this.pausedAt = (percentage / 100) * this.getDuration()
+      this.pitchShifter.off()
+      this.pitchShifter = null
+      if (this.pitchShifterGainNode) {
+        this.pitchShifterGainNode.disconnect()
+        this.pitchShifterGainNode = null
+      }
     } else {
       // For normal playback, stop the source
       if (this.sourceNode) {
@@ -251,11 +282,12 @@ export class AudioManager {
         this.sourceNode.disconnect()
         this.sourceNode = null
       }
-      if (this.gainNode) {
-        this.gainNode.disconnect()
-      }
     }
-    
+
+    if (this.gainNode) {
+      this.gainNode.disconnect()
+    }
+
     this.isPlaying = false
     this.pausedAt = currentTime
   }

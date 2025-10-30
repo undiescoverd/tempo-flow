@@ -34,11 +34,11 @@ export function useKeyboardShortcuts(shortcuts: KeyboardShortcuts) {
           e.preventDefault()
           shortcuts.onSpeedUp?.()
           break
-        case 'KeyA':
+        case 'KeyI':
           e.preventDefault()
           shortcuts.onSetPointA?.()
           break
-        case 'KeyB':
+        case 'KeyO':
           e.preventDefault()
           shortcuts.onSetPointB?.()
           break
