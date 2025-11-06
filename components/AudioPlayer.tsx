@@ -203,9 +203,18 @@ export function AudioPlayer({ song }: AudioPlayerProps) {
   
   // Memoize loop point setters
   const handleSetLoopPoint = useCallback((time: number, type: 'A' | 'B') => {
-    setLoopPoints({
-      [type === 'A' ? 'pointA' : 'pointB']: time,
-    })
+    if (type === 'A') {
+      // When setting a new IN point, clear both IN and OUT points first
+      setLoopPoints({
+        pointA: time,
+        pointB: null,
+      })
+    } else {
+      // When setting OUT point, only update OUT
+      setLoopPoints({
+        pointB: time,
+      })
+    }
   }, [setLoopPoints])
   
   const handleCountInConfigChange = useCallback((updates: Partial<CountInConfig>) => {

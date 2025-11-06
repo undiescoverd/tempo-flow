@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js'
+import Hover from 'wavesurfer.js/dist/plugins/hover.js'
+import Timeline from 'wavesurfer.js/dist/plugins/timeline.js'
+import Minimap from 'wavesurfer.js/dist/plugins/minimap.js'
 import { PlaybackState, LoopPoints } from '@/types/song'
 import { formatTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -59,7 +62,8 @@ export function Waveform({
   const playbackRateRef = useRef(playbackState.playbackRate)
   const isUserSeekingRef = useRef(false)
   const seekTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-  
+  const markerARef = useRef<HTMLDivElement | null>(null)
+  const markerBRef = useRef<HTMLDivElement | null>(null)
   // Use refs for callbacks to avoid recreating waveform
   const onSeekRef = useRef(onSeek)
   const onSetLoopPointRef = useRef(onSetLoopPoint)
@@ -83,10 +87,10 @@ export function Waveform({
     playbackRateRef.current = playbackState.playbackRate
   }, [onSeek, onSetLoopPoint, playbackState, snapToBeat, beatTimes, isSettingLoopPoint])
   
-  // Use lighter colors for dark mode
-  const waveColor = mounted && theme === 'dark' ? '#94a3b8' : (mounted ? 'hsl(var(--muted-foreground))' : '#64748b')
-  const progressColor = mounted && theme === 'dark' ? '#60a5fa' : (mounted ? 'hsl(var(--primary))' : '#3b82f6')
-  const cursorColor = mounted && theme === 'dark' ? '#f87171' : (mounted ? 'hsl(var(--destructive))' : '#ef4444')
+  // Ensure strong contrast and clear played region in both themes
+  const waveColor = mounted && theme === 'dark' ? '#94a3b8' : (mounted ? '#cbd5e1' : '#64748b') // slate-400 vs slate-300
+  const progressColor = mounted && theme === 'dark' ? '#60a5fa' : (mounted ? '#3b82f6' : '#3b82f6') // blue-400 vs blue-500
+  const cursorColor = mounted && theme === 'dark' ? '#f87171' : (mounted ? '#ef4444' : '#ef4444') // red-400
 
   useEffect(() => {
     if (!waveformRef.current || !audioBlob) return
@@ -96,9 +100,37 @@ export function Waveform({
     setLoading(true)
     setError(null)
 
-    // Create regions plugin
+    // Create plugins
     const regions = RegionsPlugin.create()
     regionsPluginRef.current = regions
+
+    const hover = Hover.create({
+      lineColor: mounted && theme === 'dark' ? '#f87171' : '#ef4444', // red-400/red-500
+      lineWidth: 2,
+      labelBackground: mounted && theme === 'dark' ? '#1e293b' : '#0f172a', // slate-800/slate-900
+      labelColor: mounted && theme === 'dark' ? '#e2e8f0' : '#f1f5f9', // slate-200/slate-100
+      labelSize: '11px',
+    })
+
+    const timeline = Timeline.create({
+      height: 20,
+      insertPosition: 'beforebegin',
+      timeInterval: 0.5,
+      primaryLabelInterval: 5,
+      secondaryLabelInterval: 1,
+      style: {
+        fontSize: '10px',
+        color: mounted && theme === 'dark' ? '#94a3b8' : '#64748b', // slate-400/slate-500
+      },
+    })
+
+    const minimap = Minimap.create({
+      height: 30,
+      waveColor: mounted && theme === 'dark' ? '#475569' : '#cbd5e1', // slate-600/slate-300
+      progressColor: mounted && theme === 'dark' ? '#60a5fa' : '#3b82f6', // blue-400/blue-500
+      insertPosition: 'afterend',
+      dragToSeek: true,
+    })
 
     const wavesurfer = WaveSurfer.create({
       container: waveformRef.current,
@@ -113,7 +145,7 @@ export function Waveform({
       barRadius: 2,
       interact: true,
       dragToSeek: true,
-      plugins: [regions],
+      plugins: [regions, hover, timeline, minimap],
     })
 
     wavesurferRef.current = wavesurfer
@@ -155,6 +187,35 @@ export function Waveform({
       }
     })
 
+    // Handle click for loop points - MUST run before handleInteraction to capture correct position
+    const handleLoopPointClick = () => {
+      if (isDestroyed) return
+      try {
+        if (isSettingLoopPointRef.current) {
+          // Get the time from where the user clicked BEFORE any seek happens
+          const duration = wavesurfer.getDuration()
+          if (!duration) return
+          
+          // Get current time from WaveSurfer (this is where the playhead/click position is)
+          const waveSurferTime = wavesurfer.getCurrentTime()
+          
+          // Convert to match playbackState duration (in case they differ)
+          const playbackDuration = playbackStateRef.current.duration
+          const time = playbackDuration > 0 && duration > 0
+            ? (waveSurferTime / duration) * playbackDuration
+            : waveSurferTime
+          
+          // Ensure time is valid
+          if (time >= 0 && time <= playbackDuration) {
+            onSetLoopPointRef.current(time, isSettingLoopPointRef.current)
+            setIsSettingLoopPoint(null)
+          }
+        }
+      } catch (e) {
+        // Ignore errors
+      }
+    }
+
     // Handle seeking - use refs to avoid closure issues
     const handleInteraction = () => {
       if (isDestroyed) return
@@ -188,7 +249,6 @@ export function Waveform({
           
           if (minDistance <= 0.1) {
             seekTime = nearestBeat
-            wavesurfer.seekTo(seekTime / currentDuration)
           }
         }
         
@@ -197,7 +257,14 @@ export function Waveform({
           clearTimeout(seekTimeoutRef.current)
         }
         
-        // Throttle seek callback during dragging (update immediately, but reset flag after delay)
+        // Move visual cursor immediately for responsiveness
+        try {
+          wavesurfer.seekTo(Math.max(0, Math.min(1, seekTime / currentDuration)))
+        } catch (e) {
+          // Ignore seek errors
+        }
+        
+        // Throttle seek callback during dragging (update audio engine immediately, reset flag after delay)
         onSeekRef.current(seekTime)
         
         // Reset flag after a short delay to allow seek to complete
@@ -211,32 +278,36 @@ export function Waveform({
       }
     }
 
-    // Handle click for loop points
-    const handleLoopPointClick = () => {
-      if (isDestroyed) return
-      try {
-        if (isSettingLoopPointRef.current) {
-          const duration = wavesurfer.getDuration()
-          if (!duration) return
-          
-          const progress = wavesurfer.getCurrentTime() / duration
-          const time = progress * playbackStateRef.current.duration
-          onSetLoopPointRef.current(time, isSettingLoopPointRef.current)
-          setIsSettingLoopPoint(null)
-        }
-      } catch (e) {
-        // Ignore errors
+    // Handle seek events (fired when user clicks or drags on waveform)
+    // This is the primary event we need to handle for seeking
+    wavesurfer.on('seek', () => {
+      // CRITICAL: Prevent WaveSurfer from controlling playback
+      // WaveSurfer's WebAudio backend tries to play/pause on interaction
+      // We must stop it immediately and keep it stopped
+      if (wavesurfer.isPlaying()) {
+        wavesurfer.pause()
       }
-    }
-
-    // Handle interaction events (click, drag)
-    wavesurfer.on('interaction', () => {
-      handleInteraction()
+      
       handleLoopPointClick()
+      handleInteraction()
+    })
+
+    // Handle interaction events (backup for click handling)
+    wavesurfer.on('interaction', () => {
+      // Prevent WaveSurfer from auto-playing - we control playback via AudioManager
+      if (wavesurfer.isPlaying()) {
+        wavesurfer.pause()
+      }
+      handleLoopPointClick()
+      handleInteraction()
     })
 
     // Handle drag events (when dragging playhead)
     wavesurfer.on('drag', () => {
+      // Prevent WaveSurfer from playing during drag
+      if (wavesurfer.isPlaying()) {
+        wavesurfer.pause()
+      }
       handleInteraction()
     })
 
@@ -277,73 +348,101 @@ export function Waveform({
     }
   }, [audioBlob]) // Only recreate when audio blob changes
 
-  // Update playback position - update more frequently for better visual feedback
+  // Update playback position - use continuous loop during playback for smooth movement
   useEffect(() => {
     if (!wavesurferRef.current || playbackState.duration === 0 || loading || isDestroyingRef.current) return
+    
+    // Only run animation loop when actually playing
+    if (!playbackState.isPlaying) {
+      // When paused, update once to ensure position is correct
+      if (!isUserSeekingRef.current) {
+        try {
+          const targetProgress = playbackState.currentTime / playbackState.duration
+          wavesurferRef.current.seekTo(targetProgress)
+        } catch (e) {
+          // Ignore seek errors
+        }
+      }
+      return
+    }
     
     // Skip update if user is currently seeking
     if (isUserSeekingRef.current) {
       return
     }
     
-    // Skip update if playback rate changed (indicates speed change, will cause rapid updates)
+    // Handle playback rate changes - update immediately
     const playbackRateChanged = playbackRateRef.current !== playbackState.playbackRate
     if (playbackRateChanged) {
       playbackRateRef.current = playbackState.playbackRate
-      // Wait a bit before updating after speed change to let things stabilize
-      const timeout = setTimeout(() => {
-        if (wavesurferRef.current && !isDestroyingRef.current && !isUserSeekingRef.current) {
-          try {
-            const targetProgress = playbackState.currentTime / playbackState.duration
-            wavesurferRef.current.seekTo(targetProgress)
-          } catch (e) {
-            // Ignore seek errors
-          }
-        }
-      }, 50)
-      return () => clearTimeout(timeout)
-    }
-    
-    // Throttle updates but more frequently for smoother tracking
-    const now = Date.now()
-    if (now - lastSeekTimeRef.current < 50) {
-      return
-    }
-    
-    const targetProgress = playbackState.currentTime / playbackState.duration
-    
-    try {
-      const currentTime = wavesurferRef.current.getCurrentTime()
-      const currentDuration = wavesurferRef.current.getDuration()
-      const currentProgress = currentDuration > 0 ? currentTime / currentDuration : 0
-      const diff = Math.abs(currentProgress - targetProgress)
-      
-      // Reduced threshold for more responsive updates, especially when zoomed in
-      // Use smaller threshold (0.1 seconds or 1% of duration) for better accuracy
-      const threshold = Math.max(0.1 / playbackState.duration, 0.01)
-      if (diff > threshold) {
+      // Update immediately on rate change
+      try {
+        const targetProgress = playbackState.currentTime / playbackState.duration
         wavesurferRef.current.seekTo(targetProgress)
-        lastSeekTimeRef.current = now
+      } catch (e) {
+        // Ignore seek errors
       }
-    } catch (e) {
-      // Ignore seek errors - waveform might be destroyed or not ready
     }
-  }, [playbackState.currentTime, playbackState.duration, playbackState.playbackRate, loading])
+    
+    // Use requestAnimationFrame for smooth continuous updates during playback
+    let animationFrameId: number | null = null
+    let lastUpdateTime = Date.now()
+    
+    const updatePosition = () => {
+      const currentState = playbackStateRef.current
+      if (!wavesurferRef.current || !currentState.isPlaying || isDestroyingRef.current || isUserSeekingRef.current) {
+        return
+      }
+      
+      // Throttle to ~60fps (every ~16ms) to avoid excessive updates
+      const now = Date.now()
+      if (now - lastUpdateTime < 16) {
+        animationFrameId = requestAnimationFrame(updatePosition)
+        return
+      }
+      lastUpdateTime = now
+      
+      try {
+        // Get current time from React state (updated via AudioManager callbacks)
+        if (currentState.duration > 0) {
+          const targetProgress = currentState.currentTime / currentState.duration
+          
+          // Always update during playback for smooth movement (no threshold check)
+          wavesurferRef.current.seekTo(targetProgress)
+        }
+      } catch (e) {
+        // Ignore seek errors - waveform might be destroyed or not ready
+      }
+      
+      // Continue animation loop
+      animationFrameId = requestAnimationFrame(updatePosition)
+    }
+    
+    // Start animation loop
+    animationFrameId = requestAnimationFrame(updatePosition)
+    
+    return () => {
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId)
+      }
+    }
+  }, [playbackState.isPlaying, playbackState.duration, playbackState.playbackRate, loading])
 
   // Update zoom
   useEffect(() => {
     if (!wavesurferRef.current || loading || isDestroyingRef.current) return
     try {
       wavesurferRef.current.zoom(zoom)
-      // After zoom, update cursor position to match current playback time
-      if (playbackState.duration > 0) {
-        const targetProgress = playbackState.currentTime / playbackState.duration
+      // After zoom, update cursor position to match current playback time (read from ref to avoid dependency)
+      const currentState = playbackStateRef.current
+      if (currentState.duration > 0) {
+        const targetProgress = currentState.currentTime / currentState.duration
         wavesurferRef.current.seekTo(targetProgress)
       }
     } catch (e) {
       // Ignore zoom errors if audio isn't ready
     }
-  }, [zoom, loading, playbackState.currentTime, playbackState.duration])
+  }, [zoom, loading])
 
   // Update colors when theme changes
   useEffect(() => {
@@ -376,9 +475,10 @@ export function Waveform({
           id: 'loop-region',
           start: start,
           end: end,
+          // Stronger green for visibility in both themes
           color: loopPoints.isActive
-            ? (mounted && theme === 'dark' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(34, 197, 94, 0.15)')
-            : (mounted && theme === 'dark' ? 'rgba(100, 116, 139, 0.2)' : 'rgba(148, 163, 184, 0.15)'),
+            ? 'rgba(34, 197, 94, 0.4)'
+            : 'rgba(34, 197, 94, 0.22)',
           drag: true,
           resize: true,
         })
@@ -397,6 +497,131 @@ export function Waveform({
       // Ignore errors
     }
   }, [loopPoints, loading, playbackState.duration, theme, mounted, onSetLoopPoint])
+
+  // Create/update loop point markers (optimized to avoid recreating on every event)
+  useEffect(() => {
+    if (!wavesurferRef.current || !waveformRef.current) return
+    if (loading || isDestroyingRef.current || playbackState.duration === 0) return
+
+    try {
+      // Get WaveSurfer's wrapper - this is the main container
+      const wrapper = wavesurferRef.current.getWrapper()
+      if (!wrapper) {
+        console.warn('WaveSurfer wrapper not found')
+        return
+      }
+
+      // Find the relative container (where regions are placed)
+      // WaveSurfer creates a structure like: wrapper > scroll-container > relative-container > canvases
+      const relativeContainer = wrapper.querySelector('[style*="position: relative"]') as HTMLElement
+      const targetContainer = relativeContainer || wrapper
+
+      console.log('Target container for markers:', targetContainer.tagName, 'has relative position:', window.getComputedStyle(targetContainer).position)
+
+      // Create or update marker A
+      if (loopPoints.pointA !== null) {
+        if (!markerARef.current) {
+          // Create marker A
+          const markerA = document.createElement('div')
+          markerA.className = 'loop-point-marker'
+          Object.assign(markerA.style, {
+            position: 'absolute',
+            top: '0',
+            height: '100%',
+            width: '3px',
+            backgroundColor: 'rgb(234 179 8)', // yellow-500
+            zIndex: '1000',
+            pointerEvents: 'none',
+          })
+          markerA.setAttribute('aria-label', `Loop in-point at ${formatTime(loopPoints.pointA)}`)
+          markerARef.current = markerA
+          targetContainer.appendChild(markerA)
+          console.log('Created marker A at time', loopPoints.pointA, 'position:', getMarkerPosition(loopPoints.pointA), 'appended to:', targetContainer.tagName)
+        }
+        // Update position
+        const posA = getMarkerPosition(loopPoints.pointA)
+        markerARef.current.style.left = posA
+        markerARef.current.setAttribute('aria-label', `Loop in-point at ${formatTime(loopPoints.pointA)}`)
+        console.log('Updated marker A position to', posA, 'element in DOM:', document.body.contains(markerARef.current))
+      } else {
+        // Remove marker A if point is null
+        if (markerARef.current) {
+          markerARef.current.remove()
+          markerARef.current = null
+        }
+      }
+
+      // Create or update marker B
+      if (loopPoints.pointB !== null) {
+        if (!markerBRef.current) {
+          // Create marker B
+          const markerB = document.createElement('div')
+          markerB.className = 'loop-point-marker'
+          Object.assign(markerB.style, {
+            position: 'absolute',
+            top: '0',
+            height: '100%',
+            width: '3px',
+            backgroundColor: 'rgb(234 179 8)', // yellow-500
+            zIndex: '1000',
+            pointerEvents: 'none',
+          })
+          markerB.setAttribute('aria-label', `Loop out-point at ${formatTime(loopPoints.pointB)}`)
+          markerBRef.current = markerB
+          targetContainer.appendChild(markerB)
+          console.log('Created marker B at time', loopPoints.pointB, 'position:', getMarkerPosition(loopPoints.pointB), 'appended to:', targetContainer.tagName)
+        }
+        // Update position
+        const posB = getMarkerPosition(loopPoints.pointB)
+        markerBRef.current.style.left = posB
+        markerBRef.current.setAttribute('aria-label', `Loop out-point at ${formatTime(loopPoints.pointB)}`)
+        console.log('Updated marker B position to', posB, 'element in DOM:', document.body.contains(markerBRef.current))
+      } else {
+        // Remove marker B if point is null
+        if (markerBRef.current) {
+          markerBRef.current.remove()
+          markerBRef.current = null
+        }
+      }
+    } catch (e) {
+      // Ignore errors
+    }
+  }, [loopPoints.pointA, loopPoints.pointB, playbackState.duration, loading])
+
+  // Update marker positions on zoom/resize (percentage positioning handles scroll automatically)
+  useEffect(() => {
+    if (!wavesurferRef.current || loading || isDestroyingRef.current) return
+
+    const updateMarkerPositions = () => {
+      if (markerARef.current && loopPoints.pointA !== null) {
+        markerARef.current.style.left = getMarkerPosition(loopPoints.pointA)
+      }
+      if (markerBRef.current && loopPoints.pointB !== null) {
+        markerBRef.current.style.left = getMarkerPosition(loopPoints.pointB)
+      }
+    }
+
+    // Subscribe to zoom and resize events
+    const unsubZoom = wavesurferRef.current.on('zoom', updateMarkerPositions)
+    const unsubResize = wavesurferRef.current.on('resize', updateMarkerPositions)
+
+    return () => {
+      unsubZoom()
+      unsubResize()
+    }
+  }, [loading, loopPoints.pointA, loopPoints.pointB, playbackState.duration])
+
+  // Calculate marker positions as percentage of full waveform (not viewport)
+  // This positions markers absolutely within the scrollable waveform container
+  const getMarkerPosition = (time: number | null): string => {
+    if (time === null || playbackState.duration === 0) return '0%'
+
+    // Simple percentage calculation - this positions the marker
+    // as a percentage of the FULL audio duration, which matches
+    // WaveSurfer's internal coordinate system
+    const percentage = (time / playbackState.duration) * 100
+    return `${percentage}%`
+  }
 
   const handleZoomIn = () => {
     setZoom((prev) => Math.min(prev + 10, 200))
@@ -464,17 +689,20 @@ export function Waveform({
           <div className="text-xs text-destructive">{error}</div>
         </div>
       )}
-      <div
-        ref={waveformRef}
-        className="w-full"
-        role="slider"
-        aria-label="Audio waveform seek control"
-        aria-valuemin={0}
-        aria-valuemax={playbackState.duration}
-        aria-valuenow={playbackState.currentTime}
-        aria-valuetext={`${formatTime(playbackState.currentTime)} of ${formatTime(playbackState.duration)}`}
-        tabIndex={0}
-      />
+      <div className="relative w-full">
+        <div
+          ref={waveformRef}
+          className="w-full"
+          role="slider"
+          aria-label="Audio waveform seek control"
+          aria-valuemin={0}
+          aria-valuemax={playbackState.duration}
+          aria-valuenow={playbackState.currentTime}
+          aria-valuetext={`${formatTime(playbackState.currentTime)} of ${formatTime(playbackState.duration)}`}
+          tabIndex={0}
+        />
+        {/* Markers are now dynamically injected into WaveSurfer's DOM by updateMarkerPositions() */}
+      </div>
       <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
         <span>{formatTime(playbackState.currentTime)}</span>
         <span>{formatTime(playbackState.duration)}</span>

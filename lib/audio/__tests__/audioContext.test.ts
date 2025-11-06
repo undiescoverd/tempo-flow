@@ -277,22 +277,26 @@ describe('AudioManager', () => {
       expect(mockSourceNode.addEventListener).toHaveBeenCalledWith('ended', expect.any(Function))
     })
 
-    it('should call stop() before playing if not keepPlayingState', () => {
+    it('should clean up nodes before playing again', () => {
       audioManager.play()
-      const stopSpy = jest.spyOn(audioManager, 'stop')
+      const firstSourceNode = mockSourceNode
 
       audioManager.play()
 
-      expect(stopSpy).toHaveBeenCalled()
+      // Verify the first source node was cleaned up (stop and disconnect called)
+      expect(firstSourceNode.stop).toHaveBeenCalled()
+      expect(firstSourceNode.disconnect).toHaveBeenCalled()
     })
 
-    it('should not call stop() if keepPlayingState is true', () => {
+    it('should clean up nodes when keepPlayingState is true', () => {
       audioManager.play()
-      const stopSpy = jest.spyOn(audioManager, 'stop')
+      const firstSourceNode = mockSourceNode
 
       ;(audioManager as any).play(undefined, true)
 
-      expect(stopSpy).not.toHaveBeenCalled()
+      // Even with keepPlayingState, nodes should be cleaned up (just isPlaying flag preserved)
+      expect(firstSourceNode.stop).toHaveBeenCalled()
+      expect(firstSourceNode.disconnect).toHaveBeenCalled()
     })
   })
 
@@ -394,7 +398,8 @@ describe('AudioManager', () => {
       expect(audioManager.getCurrentTime()).toBe(0)
 
       audioManager.seek(200)
-      expect(audioManager.getCurrentTime()).toBe(120.5)
+      // Clamped to duration - 0.01 to avoid immediate ended event
+      expect(audioManager.getCurrentTime()).toBe(120.49)
     })
 
     it('should resume playback after seeking if was playing', () => {
@@ -451,7 +456,9 @@ describe('AudioManager', () => {
 
       // Manually set up the audio manager state to simulate pitch-shifted playback
       ;(audioManager as any).pitchShifter = mockPitchShifter
+      ;(audioManager as any).pitchShifterGainNode = mockGainNode // Need this for the condition check
       ;(audioManager as any).isPlaying = true
+      ;(audioManager as any).pitchShifterOffset = 0 // No offset for this test
 
       // 50% of 120.5 seconds = 60.25
       const currentTime = audioManager.getCurrentTime()
@@ -577,6 +584,216 @@ describe('AudioManager', () => {
 
       // Should handle suspension gracefully
       expect(() => audioManager.setPlaybackRate(0.95)).not.toThrow()
+    })
+  })
+
+  describe('Pause/Resume Fix - PitchShifter with Sliced Buffers', () => {
+    beforeEach(async () => {
+      // Setup mock AudioBuffer with createBuffer method
+      mockAudioContext.createBuffer = jest.fn().mockImplementation((channels, length, sampleRate) => ({
+        duration: length / sampleRate,
+        length,
+        sampleRate,
+        numberOfChannels: channels,
+        getChannelData: jest.fn().mockReturnValue(new Float32Array(length)),
+      }))
+
+      const mockBlob = new Blob(['audio data'], { type: 'audio/mp3' })
+      mockBlob.arrayBuffer = jest.fn().mockResolvedValue(new ArrayBuffer(8))
+      await audioManager.loadAudioBuffer(mockBlob)
+    })
+
+    it('should create sliced buffer when resuming from offset > 0 with PitchShifter', () => {
+      const consoleSpy = jest.spyOn(console, 'log')
+
+      // Set rate to trigger PitchShifter mode
+      audioManager.setPlaybackRate(0.9)
+
+      // Play from 2.5 second offset
+      audioManager.play(2.5)
+
+      // Should log that it's creating a sliced buffer
+      const sliceLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('Creating sliced buffer from offset:')
+      )
+
+      expect(sliceLogs.length).toBeGreaterThan(0)
+      expect(sliceLogs[0].join(' ')).toContain('2.5')
+
+      // Should log the sliced buffer details
+      const slicedBufferLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('[AudioManager] Sliced buffer:')
+      )
+
+      expect(slicedBufferLogs.length).toBeGreaterThan(0)
+
+      consoleSpy.mockRestore()
+    })
+
+    it('should NOT slice buffer when offset is close to 0', () => {
+      const consoleSpy = jest.spyOn(console, 'log')
+
+      audioManager.setPlaybackRate(0.9)
+
+      // Play from nearly 0 offset (0.005 seconds)
+      audioManager.play(0.005)
+
+      // Should log that it's using full buffer
+      const fullBufferLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('Using full buffer')
+      )
+
+      expect(fullBufferLogs.length).toBeGreaterThan(0)
+
+      consoleSpy.mockRestore()
+    })
+
+    it('should track pitchShifterOffset when using sliced buffer', () => {
+      audioManager.setPlaybackRate(0.95)
+
+      // Play from 3.2 second offset
+      audioManager.play(3.2)
+
+      // Access private property for testing
+      const audioManagerAny = audioManager as any
+      expect(audioManagerAny.pitchShifterOffset).toBeCloseTo(3.2, 1)
+    })
+
+    it('should reset pitchShifterOffset on stop()', () => {
+      audioManager.setPlaybackRate(0.9)
+      audioManager.play(2.0)
+
+      const audioManagerAny = audioManager as any
+      expect(audioManagerAny.pitchShifterOffset).toBeGreaterThan(0)
+
+      audioManager.stop()
+
+      expect(audioManagerAny.pitchShifterOffset).toBe(0)
+    })
+
+    it('should calculate getCurrentTime correctly with sliced buffer and offset', () => {
+      audioManager.setPlaybackRate(1.1)
+
+      // Mock PitchShifter with 25% played on sliced buffer
+      const mockPitchShifter = {
+        tempo: 1.1,
+        pitch: 1.0,
+        percentagePlayed: 25, // 25% through the sliced buffer
+        connect: jest.fn(),
+        disconnect: jest.fn(),
+        on: jest.fn(),
+        off: jest.fn(),
+      }
+
+      ;(PitchShifter as jest.Mock).mockReturnValue(mockPitchShifter)
+
+      // Play from 2.0 second offset
+      // Original duration: 120.5s, offset: 2.0s, sliced duration: 118.5s
+      // 25% of 118.5s = 29.625s
+      // Actual time = offset + timeInSliced = 2.0 + 29.625 = 31.625s
+      audioManager.play(2.0)
+
+      // Set internal state
+      const audioManagerAny = audioManager as any
+      audioManagerAny.isPlaying = true
+      audioManagerAny.pitchShifter = mockPitchShifter
+
+      const currentTime = audioManager.getCurrentTime()
+
+      // Should be offset (2.0) + (25% of sliced duration)
+      // sliced duration = 120.5 - 2.0 = 118.5
+      // 25% of 118.5 = 29.625
+      // total = 2.0 + 29.625 = 31.625
+      expect(currentTime).toBeCloseTo(31.625, 0)
+    })
+
+    it('should preserve pausedAt through slicing when resuming', () => {
+      const consoleSpy = jest.spyOn(console, 'log')
+
+      // Set rate to trigger PitchShifter
+      audioManager.setPlaybackRate(0.92)
+
+      // Manually set pausedAt (simulating having paused at 5.5s)
+      const audioManagerAny = audioManager as any
+      audioManagerAny.pausedAt = 5.5
+
+      // Resume (should use pausedAt = 5.5)
+      audioManager.play() // No argument = uses internal pausedAt
+
+      // Check that play was called with the correct offset from pausedAt
+      const playLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('play() called with startTime:')
+      )
+
+      const lastPlayLog = playLogs[playLogs.length - 1]
+      expect(lastPlayLog.join(' ')).toContain('offset: 5.5')
+      expect(lastPlayLog.join(' ')).toContain('pausedAt: 5.5')
+
+      // Should have sliced from that offset
+      const sliceLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('Creating sliced buffer from offset:')
+      )
+
+      expect(sliceLogs.length).toBeGreaterThan(0)
+      expect(sliceLogs[0].join(' ')).toContain('5.5')
+
+      consoleSpy.mockRestore()
+    })
+
+    it('should handle sliceAudioBuffer with various offsets', () => {
+      const audioManagerAny = audioManager as any
+
+      // Test slicing at different offsets
+      // Original duration is 120.5s
+      const testCases = [
+        { offset: 0.5, expectedDuration: 120.0 },   // 120.5 - 0.5 = 120.0
+        { offset: 30.0, expectedDuration: 90.5 },   // 120.5 - 30.0 = 90.5
+        { offset: 100.0, expectedDuration: 20.5 },  // 120.5 - 100.0 = 20.5
+      ]
+
+      testCases.forEach(({ offset, expectedDuration }) => {
+        const slicedBuffer = audioManagerAny.sliceAudioBuffer(mockAudioBuffer, offset)
+
+        // Allow 1 second tolerance due to sample-based arithmetic
+        expect(slicedBuffer.duration).toBeGreaterThanOrEqual(expectedDuration - 1)
+        expect(slicedBuffer.duration).toBeLessThanOrEqual(expectedDuration + 1)
+        expect(slicedBuffer.numberOfChannels).toBe(mockAudioBuffer.numberOfChannels)
+        expect(slicedBuffer.sampleRate).toBe(mockAudioBuffer.sampleRate)
+      })
+    })
+
+    it('should throw error when slicing beyond buffer duration', () => {
+      const audioManagerAny = audioManager as any
+
+      expect(() => {
+        audioManagerAny.sliceAudioBuffer(mockAudioBuffer, 150.0) // Beyond 120.5s
+      }).toThrow('Start time exceeds buffer duration')
+    })
+
+    it('should handle normal playback (rate = 1.0) without slicing', () => {
+      const consoleSpy = jest.spyOn(console, 'log')
+
+      // Set rate to 1.0 (normal playback, no PitchShifter)
+      audioManager.setPlaybackRate(1.0)
+
+      // Play from offset
+      audioManager.play(10.0)
+
+      // Should NOT create sliced buffer (normal mode doesn't need it)
+      const sliceLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('Creating sliced buffer')
+      )
+
+      expect(sliceLogs.length).toBe(0)
+
+      // Should use normal playback mode
+      const modeLogs = consoleSpy.mock.calls.filter(
+        call => call[0]?.includes?.('Using normal playback mode')
+      )
+
+      expect(modeLogs.length).toBeGreaterThan(0)
+
+      consoleSpy.mockRestore()
     })
   })
 })

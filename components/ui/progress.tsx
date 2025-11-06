@@ -14,7 +14,8 @@ function Progress({
     <ProgressPrimitive.Root
       data-slot="progress"
       className={cn(
-        "bg-primary/20 relative h-2 w-full overflow-hidden rounded-full",
+        // Higher-contrast track, especially in light mode
+        "relative h-2 w-full overflow-hidden rounded-full bg-muted/70 dark:bg-muted/30 ring-1 ring-border/60",
         className
       )}
       {...props}

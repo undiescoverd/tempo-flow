@@ -48,7 +48,7 @@ const nextConfig = {
               "img-src 'self' data: blob:",
               "font-src 'self' data:",
               "media-src 'self' blob:", // blob: required for audio playback
-              "connect-src 'self'",
+              "connect-src 'self' blob:",
               "worker-src 'self' blob:", // blob: required for Web Workers
               "object-src 'none'",
               "base-uri 'self'",

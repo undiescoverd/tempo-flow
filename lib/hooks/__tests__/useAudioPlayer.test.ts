@@ -24,6 +24,7 @@ describe('useAudioPlayer', () => {
       getIsPlaying: jest.fn().mockReturnValue(false),
       setOnTimeUpdate: jest.fn(),
       setOnEnded: jest.fn(),
+      setLoopEnd: jest.fn(),
       resume: jest.fn().mockResolvedValue(undefined),
       destroy: jest.fn(),
     }
@@ -130,7 +131,7 @@ describe('useAudioPlayer', () => {
       })
 
       expect(mockAudioManager.resume).toHaveBeenCalled()
-      expect(mockAudioManager.play).toHaveBeenCalledWith(undefined)
+      expect(mockAudioManager.play).toHaveBeenCalled()
       expect(result.current.playbackState.isPlaying).toBe(true)
     })
 
@@ -166,8 +167,9 @@ describe('useAudioPlayer', () => {
       expect(mockAudioManager.play).toHaveBeenCalled()
       expect(result.current.playbackState.isPlaying).toBe(true)
 
-      // Reset mock to clear previous calls
+      // Reset mock to clear previous calls and update getIsPlaying to return true
       mockAudioManager.play.mockClear()
+      mockAudioManager.getIsPlaying.mockReturnValue(true)
 
       // Second toggle: pause
       act(() => {

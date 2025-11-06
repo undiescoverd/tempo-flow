@@ -34,6 +34,7 @@ export class AudioManager {
   private isUpdatingRate: boolean = false
   private pitchShifterOffset: number = 0 // Track offset for sliced buffers with PitchShifter
   private loopEnd: number | null = null // Loop end point to prevent ended event during looping
+  private isSeeking: boolean = false // Flag to prevent ended event from resetting pausedAt during seeks
 
   // Callbacks
   private onTimeUpdate: ((time: number) => void) | null = null
@@ -149,10 +150,26 @@ export class AudioManager {
     // Avoid starting exactly at duration which would end immediately
     const duration = this.getDuration()
     let offset = startTime ?? this.pausedAt
-    console.log('[AudioManager] play() called with startTime:', startTime, 'using offset:', offset, 'pausedAt:', this.pausedAt)
-    if (duration > 0 && offset >= duration - 0.01) {
-      offset = Math.max(0, duration - 0.01)
+    
+    // Validate offset is reasonable (should not be 0 unless actually at start)
+    // If pausedAt seems wrong (0 when we expect otherwise), try to preserve it
+    if (offset === 0 && startTime === undefined && this.pausedAt === 0 && duration > 0) {
+      // This might be a legitimate start from beginning, so allow it
+      console.log('[AudioManager] Starting from beginning (offset=0)')
     }
+    
+    console.log('[AudioManager] play() called with startTime:', startTime, 'using offset:', offset, 'pausedAt:', this.pausedAt)
+    
+    // Clamp offset to valid range
+    if (duration > 0) {
+      if (offset < 0) {
+        console.warn('[AudioManager] Negative offset, clamping to 0')
+        offset = 0
+      } else if (offset >= duration - 0.01) {
+        offset = Math.max(0, duration - 0.01)
+      }
+    }
+    
     this.sourcePosition = offset
 
     // Clean up existing nodes before creating new ones
@@ -263,9 +280,17 @@ export class AudioManager {
     this.sourceNode.connect(this.gainNode)
     this.gainNode.connect(this.audioContext.destination)
 
+    // Capture the current sourceNode in closure to prevent stale event handlers from old nodes
+    const currentSourceNode = this.sourceNode
     this.sourceNode.addEventListener('ended', () => {
-      // Only reset position if we were actually playing (not during cleanup)
-      if (this.isPlaying) {
+      // Only process ended event if it came from the current sourceNode (not an old one)
+      if (this.sourceNode !== currentSourceNode) {
+        console.log('[AudioManager] Ignoring ended event from old sourceNode')
+        return
+      }
+      // Only reset position if we were actually playing (not during cleanup or seeking)
+      // During a seek, the old sourceNode is stopped which triggers 'ended', but we don't want to reset pausedAt
+      if (this.isPlaying && !this.isSeeking) {
         this.isPlaying = false
         this.pausedAt = 0
         this.onEnded?.()
@@ -331,6 +356,9 @@ export class AudioManager {
     this.pitchShifterGainNode = this.audioContext.createGain()
     this.gainNode = this.audioContext.createGain()
     
+    // Capture the current pitchShifter in closure to prevent stale event handlers from old instances
+    const currentPitchShifter = this.pitchShifter
+
     // Handle playback events before connecting (so events are registered)
     this.pitchShifter.on('play', (detail: any) => {
       if (this.onTimeUpdate) {
@@ -339,8 +367,14 @@ export class AudioManager {
     })
 
     this.pitchShifter.on('end', () => {
-      // Only reset position if we were actually playing (not during cleanup)
-      if (this.isPlaying) {
+      // Only process end event if it came from the current pitchShifter (not an old one)
+      if (this.pitchShifter !== currentPitchShifter) {
+        console.log('[AudioManager] Ignoring end event from old pitchShifter')
+        return
+      }
+      // Only reset position if we were actually playing (not during cleanup or seeking)
+      // During a seek, the old PitchShifter is disconnected which triggers 'end', but we don't want to reset pausedAt
+      if (this.isPlaying && !this.isSeeking) {
         this.isPlaying = false
         this.pausedAt = 0
         this.onEnded?.()
@@ -373,7 +407,22 @@ export class AudioManager {
     }
 
     // Capture current time BEFORE cleaning up to ensure accurate position
-    const currentTime = this.getCurrentTime()
+    let currentTime = this.getCurrentTime()
+    
+    // Validate the captured time is reasonable
+    const duration = this.getDuration()
+    if (duration > 0 && (currentTime < 0 || currentTime > duration)) {
+      // If calculated time is invalid, fall back to pausedAt if it's reasonable
+      if (this.pausedAt >= 0 && this.pausedAt <= duration) {
+        console.warn('[AudioManager] Invalid calculated time, using previous pausedAt:', this.pausedAt)
+        currentTime = this.pausedAt
+      } else {
+        // If pausedAt is also invalid, clamp to valid range
+        currentTime = Math.max(0, Math.min(duration - 0.01, currentTime))
+        console.warn('[AudioManager] Invalid time values, clamping to:', currentTime)
+      }
+    }
+    
     console.log('[AudioManager] Pausing at:', currentTime, 'isPlaying:', this.isPlaying)
 
     // For PitchShifter, fully clean up and save position
@@ -403,7 +452,8 @@ export class AudioManager {
     }
 
     this.isPlaying = false
-    this.pausedAt = currentTime
+    // Ensure pausedAt is set to a valid value
+    this.pausedAt = Math.max(0, currentTime)
     console.log('[AudioManager] pausedAt set to:', this.pausedAt)
   }
   
@@ -448,8 +498,19 @@ export class AudioManager {
     if (duration > 0 && seekTime >= duration - 0.01) {
       seekTime = Math.max(0, duration - 0.01)
     }
-    
-    // Stop current playback
+
+    console.log('[AudioManager] seek() called with time:', seekTime, 'wasPlaying:', wasPlaying, 'current pausedAt:', this.pausedAt)
+
+    // If seeking to the same position (within 10ms), ignore to prevent unnecessary restarts
+    if (Math.abs(this.pausedAt - seekTime) < 0.01) {
+      console.log('[AudioManager] Seeking to same position, ignoring')
+      return
+    }
+
+    // Set isSeeking flag to prevent ended/end events from resetting pausedAt
+    this.isSeeking = true
+
+    // Stop current playback BUT don't change isPlaying flag yet
     if (this.isPlaying) {
       if (this.pitchShifter && this.pitchShifterGainNode) {
         this.pitchShifter.disconnect()
@@ -471,16 +532,28 @@ export class AudioManager {
       if (this.gainNode) {
         this.gainNode.disconnect()
       }
+      // Don't set isPlaying = false here - preserve it for restart
+    }
+
+    // Set new position BEFORE restarting to avoid race conditions
+    this.pausedAt = seekTime
+
+    // Resume playback if it was playing - call play() synchronously to avoid race conditions
+    // The play() method will handle creating new nodes immediately
+    if (wasPlaying) {
+      // Call play() immediately - it already handles cleanup and node creation
+      // This is safer than setTimeout which can cause race conditions
+      this.play()
+    } else {
+      // Only set isPlaying = false if we weren't playing
       this.isPlaying = false
     }
-    
-    // Set new position
-    this.pausedAt = seekTime
-    
-    // Resume playback if it was playing
-    if (wasPlaying) {
-      this.play()
-    }
+
+    // Delay clearing isSeeking flag to ensure any pending ended/end events have fired
+    // The ended event from sourceNode.stop() is async and might fire after this function returns
+    setTimeout(() => {
+      this.isSeeking = false
+    }, 50)
   }
   
   getCurrentTime(): number {
@@ -488,19 +561,50 @@ export class AudioManager {
       return this.pausedAt
     }
 
-    if (this.pitchShifter && this.isPlaying) {
-      // PitchShifter playback - use percentagePlayed to get time within sliced buffer
-      // then add the offset to get actual position in original audio
-      const percentage = this.pitchShifter.percentagePlayed
-      const slicedBufferDuration = this.getDuration() - this.pitchShifterOffset
-      const timeInSlicedBuffer = (percentage / 100) * slicedBufferDuration
-      const actualTime = this.pitchShifterOffset + timeInSlicedBuffer
-      return actualTime
-    } else if (this.sourceNode && this.isPlaying) {
-      // Normal playback
-      return (this.audioContext.currentTime - this.startTime)
+    // Only calculate from playing nodes if actually playing and nodes are connected
+    if (this.isPlaying) {
+      if (this.pitchShifter && this.pitchShifterGainNode) {
+        // PitchShifter playback - use percentagePlayed to get time within sliced buffer
+        // then add the offset to get actual position in original audio
+        try {
+          const percentage = this.pitchShifter.percentagePlayed
+          // Validate percentage is reasonable (0-100)
+          if (percentage >= 0 && percentage <= 100) {
+            const slicedBufferDuration = this.getDuration() - this.pitchShifterOffset
+            const timeInSlicedBuffer = (percentage / 100) * slicedBufferDuration
+            const actualTime = this.pitchShifterOffset + timeInSlicedBuffer
+            // Ensure we don't return a time beyond duration
+            const duration = this.getDuration()
+            if (duration > 0 && actualTime >= duration) {
+              return duration - 0.01
+            }
+            return actualTime
+          }
+        } catch (e) {
+          // If PitchShifter is in invalid state, fall back to pausedAt
+          console.warn('[AudioManager] Error getting PitchShifter time, using pausedAt:', e)
+        }
+      } else if (this.sourceNode && this.startTime > 0) {
+        // Normal playback - ensure startTime is valid
+        try {
+          const calculatedTime = this.audioContext.currentTime - this.startTime
+          // Ensure calculated time is non-negative and reasonable
+          if (calculatedTime >= 0) {
+            const duration = this.getDuration()
+            // Clamp to duration if necessary
+            if (duration > 0 && calculatedTime >= duration) {
+              return duration - 0.01
+            }
+            return calculatedTime
+          }
+        } catch (e) {
+          // If calculation fails, fall back to pausedAt
+          console.warn('[AudioManager] Error calculating normal playback time, using pausedAt:', e)
+        }
+      }
     }
 
+    // Default: return paused position (when not playing or if calculation fails)
     return this.pausedAt
   }
   
