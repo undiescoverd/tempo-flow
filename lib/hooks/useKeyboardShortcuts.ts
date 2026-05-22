@@ -8,6 +8,8 @@ export interface KeyboardShortcuts {
   onSetPointB?: () => void
   onToggleLoop?: () => void
   onClearLoop?: () => void
+  onUndo?: () => void
+  onRedo?: () => void
 }
 
 export function useKeyboardShortcuts(shortcuts: KeyboardShortcuts) {
@@ -49,6 +51,16 @@ export function useKeyboardShortcuts(shortcuts: KeyboardShortcuts) {
         case 'Escape':
           e.preventDefault()
           shortcuts.onClearLoop?.()
+          break
+        case 'KeyZ':
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault()
+            if (e.shiftKey) {
+              shortcuts.onRedo?.()
+            } else {
+              shortcuts.onUndo?.()
+            }
+          }
           break
       }
     }

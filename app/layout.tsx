@@ -4,6 +4,7 @@ import "./globals.css";
 import { Providers } from "./providers";
 import PWAInstaller from "@/components/PWAInstaller";
 import BrowserWarning from "@/components/BrowserWarning";
+import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistration";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -70,6 +71,7 @@ export default function RootLayout({
       >
         <Providers>
           <BrowserWarning />
+          <ServiceWorkerRegistration />
           {children}
           <PWAInstaller />
         </Providers>

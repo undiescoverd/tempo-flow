@@ -359,7 +359,7 @@ export function Waveform({
     }
   }, [waveColor, progressColor, cursorColor, loading])
 
-  // Update loop region visualization
+  // Update loop region visualization and markers
   useEffect(() => {
     if (!regionsPluginRef.current || loading || isDestroyingRef.current || playbackState.duration === 0) return
 
@@ -367,7 +367,35 @@ export function Waveform({
       // Clear existing regions
       regionsPluginRef.current.clearRegions()
 
-      // Add loop region if both points are set
+      // Add marker A (thick, visible line) if set
+      if (loopPoints.pointA !== null) {
+        const aStart = Math.max(0, loopPoints.pointA - 0.04) // Extend 40ms before
+        const aEnd = Math.min(playbackState.duration, loopPoints.pointA + 0.04) // Extend 40ms after
+        regionsPluginRef.current.addRegion({
+          id: 'marker-a',
+          start: aStart,
+          end: aEnd,
+          color: 'rgba(250, 204, 21, 1)', // Bright yellow, fully opaque
+          drag: false,
+          resize: false,
+        })
+      }
+
+      // Add marker B (thick, visible line) if set
+      if (loopPoints.pointB !== null) {
+        const bStart = Math.max(0, loopPoints.pointB - 0.04) // Extend 40ms before
+        const bEnd = Math.min(playbackState.duration, loopPoints.pointB + 0.04) // Extend 40ms after
+        regionsPluginRef.current.addRegion({
+          id: 'marker-b',
+          start: bStart,
+          end: bEnd,
+          color: 'rgba(234, 179, 8, 1)', // Bright amber, fully opaque
+          drag: false,
+          resize: false,
+        })
+      }
+
+      // Add loop region if both points are set (shaded area)
       if (loopPoints.pointA !== null && loopPoints.pointB !== null) {
         const start = Math.min(loopPoints.pointA, loopPoints.pointB)
         const end = Math.max(loopPoints.pointA, loopPoints.pointB)
@@ -377,8 +405,8 @@ export function Waveform({
           start: start,
           end: end,
           color: loopPoints.isActive
-            ? (mounted && theme === 'dark' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(34, 197, 94, 0.15)')
-            : (mounted && theme === 'dark' ? 'rgba(100, 116, 139, 0.2)' : 'rgba(148, 163, 184, 0.15)'),
+            ? (mounted && theme === 'dark' ? 'rgba(34, 197, 94, 0.18)' : 'rgba(34, 197, 94, 0.12)')
+            : (mounted && theme === 'dark' ? 'rgba(100, 116, 139, 0.18)' : 'rgba(148, 163, 184, 0.12)'),
           drag: true,
           resize: true,
         })

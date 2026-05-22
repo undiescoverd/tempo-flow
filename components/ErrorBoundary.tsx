@@ -63,13 +63,43 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   handleClearData = async () => {
     try {
+      // Clear IndexedDB
       await clearAllSongs()
+      
+      // Clear all IndexedDB databases
+      if ('indexedDB' in window) {
+        const dbs = await indexedDB.databases()
+        await Promise.all(
+          dbs.map((db) => {
+            if (db.name) {
+              return new Promise<void>((resolve) => {
+                const request = indexedDB.deleteDatabase(db.name!)
+                request.onsuccess = () => resolve()
+                request.onerror = () => resolve() // Continue even if deletion fails
+                request.onblocked = () => resolve()
+              })
+            }
+            return Promise.resolve()
+          })
+        )
+      }
+
+      // Clear localStorage and sessionStorage
       localStorage.clear()
       sessionStorage.clear()
+
+      // Clear service worker caches
+      if ('caches' in window) {
+        const cacheNames = await caches.keys()
+        await Promise.all(cacheNames.map((name) => caches.delete(name)))
+      }
+
+      // Reload page
       window.location.reload()
     } catch (error) {
       console.error('Failed to clear data:', error)
-      alert('Failed to clear data. Please clear your browser cache manually.')
+      // Still reload even if clearing fails
+      window.location.reload()
     }
   }
 
@@ -109,6 +139,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
       const { error, errorInfo, errorCount } = this.state
       const isDevelopment = process.env.NODE_ENV === 'development'
+      const isAudioError =
+        error?.message.includes('Audio') ||
+        error?.message.includes('decode') ||
+        error?.message.includes('NotSupportedError') ||
+        error?.name === 'NotSupportedError'
 
       return (
         <div
@@ -124,10 +159,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   <AlertCircle className="h-6 w-6 text-destructive" aria-hidden="true" />
                 </div>
                 <div className="flex-1">
-                  <CardTitle className="text-2xl">Something went wrong</CardTitle>
+                  <CardTitle className="text-2xl">
+                    {isAudioError ? 'Audio Playback Error' : 'Something went wrong'}
+                  </CardTitle>
                   <CardDescription className="mt-2">
-                    An unexpected error occurred in the application. Don't worry, your data is safe.
-                    Try one of the recovery options below.
+                    {isAudioError
+                      ? 'There was a problem playing your audio. This might be due to a corrupted file or browser limitation.'
+                      : 'An unexpected error occurred in the application. Don\u2019t worry, your data is safe. Try one of the recovery options below.'}
                   </CardDescription>
                 </div>
               </div>

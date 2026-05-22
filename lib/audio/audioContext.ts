@@ -88,7 +88,11 @@ export class AudioManager {
     if (this.isUpdatingRate) return
     this.isUpdatingRate = true
     try {
+      // Capture old rate before updating
+      const oldRate = this.playbackRate
       this.playbackRate = Math.max(0.75, Math.min(1.5, rate))
+      const newRate = this.playbackRate
+      
       // Ensure context is running
       if (this.audioContext?.state === 'suspended') {
         // Fire-and-forget; no await to keep method sync
@@ -96,21 +100,40 @@ export class AudioManager {
       }
 
       // If using PitchShifter and already playing, just update tempo without restarting
+      // Only do this if we're staying in PitchShifter mode (both old and new rates != 1.0)
       if (this.pitchShifter && this.isPlaying) {
-        this.pitchShifter.tempo = this.playbackRate
-        this.pitchShifter.pitch = 1.0 // Maintain pitch
-        return
+        const wasUsingPitchShifter = Math.abs(oldRate - 1.0) > 0.01
+        const willUsePitchShifter = Math.abs(newRate - 1.0) > 0.01
+        
+        // If staying in PitchShifter mode, just update tempo
+        if (wasUsingPitchShifter && willUsePitchShifter) {
+          // Just update tempo - no need to restart
+          this.pitchShifter.tempo = newRate
+          this.pitchShifter.pitch = 1.0 // Maintain pitch
+          console.log('[AudioManager] Updated PitchShifter tempo to:', newRate, 'without restart')
+          return
+        }
+        // Otherwise, we need to restart (switching between modes or rate changed significantly)
       }
       
       // For normal playback or when not playing, restart is needed
       // If playing, restart with new rate without pausing the state
       if (this.isPlaying) {
         let currentTime = this.getCurrentTime()
+        // Clamp currentTime to loop boundaries if we're in a loop
+        if (this.loopEnd !== null) {
+          // If we're past the loop end, clamp to loop end
+          if (currentTime > this.loopEnd) {
+            currentTime = this.loopEnd
+          }
+        }
         // Nudge away from exact end to avoid immediate onended
         const duration = this.getDuration()
         if (duration > 0 && currentTime >= duration - 0.01) {
           currentTime = Math.max(0, duration - 0.01)
         }
+        
+        console.log('[AudioManager] Rate change during playback, restarting from:', currentTime, 'loopEnd:', this.loopEnd)
         
         // Stop current playback without changing isPlaying state
         if (this.pitchShifter && this.pitchShifterGainNode) {
@@ -133,6 +156,9 @@ export class AudioManager {
         if (this.gainNode) {
           this.gainNode.disconnect()
         }
+        
+        // Reset pitchShifterOffset when restarting - it will be set correctly in playWithSoundTouch
+        this.pitchShifterOffset = 0
         
         // Keep isPlaying true, just restart playback from current position
         this.pausedAt = currentTime
@@ -207,25 +233,39 @@ export class AudioManager {
    * @returns New AudioBuffer containing audio from startTime to end
    */
   private sliceAudioBuffer(buffer: AudioBuffer, startTime: number): AudioBuffer {
+    return this.sliceAudioBufferRange(buffer, startTime, buffer.duration)
+  }
+
+  /**
+   * Creates a new AudioBuffer from a specific time range
+   * @param buffer - Source AudioBuffer to slice
+   * @param startTime - Start time in seconds
+   * @param endTime - End time in seconds
+   * @returns New AudioBuffer containing audio from startTime to endTime
+   */
+  private sliceAudioBufferRange(buffer: AudioBuffer, startTime: number, endTime: number): AudioBuffer {
     if (!this.audioContext) {
       throw new Error('AudioContext not available')
     }
 
-    // Calculate sample offset
+    // Calculate sample offsets
     const sampleRate = buffer.sampleRate
     const startSample = Math.floor(startTime * sampleRate)
+    const endSample = Math.floor(endTime * sampleRate)
 
     // Ensure we don't exceed buffer length
-    const remainingSamples = Math.max(0, buffer.length - startSample)
+    const startSampleClamped = Math.max(0, Math.min(startSample, buffer.length))
+    const endSampleClamped = Math.max(startSampleClamped, Math.min(endSample, buffer.length))
+    const sampleCount = endSampleClamped - startSampleClamped
 
-    if (remainingSamples === 0) {
-      throw new Error('Start time exceeds buffer duration')
+    if (sampleCount === 0) {
+      throw new Error('Invalid time range for buffer slice')
     }
 
     // Create new buffer for sliced audio
     const slicedBuffer = this.audioContext.createBuffer(
       buffer.numberOfChannels,
-      remainingSamples,
+      sampleCount,
       sampleRate
     )
 
@@ -234,18 +274,20 @@ export class AudioManager {
       const sourceData = buffer.getChannelData(channel)
       const targetData = slicedBuffer.getChannelData(channel)
 
-      // Copy from startSample to end
-      for (let i = 0; i < remainingSamples; i++) {
-        targetData[i] = sourceData[startSample + i]
+      // Copy from startSample to endSample
+      for (let i = 0; i < sampleCount; i++) {
+        targetData[i] = sourceData[startSampleClamped + i]
       }
     }
 
-    console.log('[AudioManager] Sliced buffer:', {
+    console.log('[AudioManager] Sliced buffer range:', {
       originalDuration: buffer.duration,
       startTime,
+      endTime,
       slicedDuration: slicedBuffer.duration,
-      startSample,
-      remainingSamples
+      startSample: startSampleClamped,
+      endSample: endSampleClamped,
+      sampleCount
     })
 
     return slicedBuffer
@@ -266,9 +308,27 @@ export class AudioManager {
     this.sourceNode.addEventListener('ended', () => {
       // Only reset position if we were actually playing (not during cleanup)
       if (this.isPlaying) {
-        this.isPlaying = false
-        this.pausedAt = 0
-        this.onEnded?.()
+        // If we have a loop end set and we've reached it, don't stop - let loop handler seek back
+        if (this.loopEnd !== null) {
+          // We've reached the loop end - set pausedAt to loop end so getCurrentTime() returns correct value
+          // The loop check in useAudioPlayer will detect this and seek back to pointA
+          this.pausedAt = this.loopEnd
+          // Clean up the source node but keep isPlaying true so loop handler can restart
+          // Disconnect the source node properly
+          try {
+            this.sourceNode?.disconnect()
+          } catch (e) {
+            // Already disconnected
+          }
+          this.sourceNode = null
+          // Keep isPlaying true and time update loop running so the loop handler can detect and seek
+          // The time update loop will continue because isPlaying is still true
+        } else {
+          // Normal end - no loop, so stop playback
+          this.isPlaying = false
+          this.pausedAt = 0
+          this.onEnded?.()
+        }
       }
     })
 
@@ -303,12 +363,16 @@ export class AudioManager {
     let bufferToUse: AudioBuffer = this.audioBuffer
     this.pitchShifterOffset = 0
 
-    if (offset > 0.01) {
-      // Slice the buffer to start from offset position
-      console.log('[AudioManager] Creating sliced buffer from offset:', offset)
+    // Calculate end time for slicing (use loop end if set, otherwise use full duration)
+    const endTime = this.loopEnd !== null && this.loopEnd > offset ? this.loopEnd : this.audioBuffer.duration
+
+    if (offset > 0.01 || endTime < this.audioBuffer.duration) {
+      // Slice the buffer to start from offset position and end at loop end (if set)
+      console.log('[AudioManager] Creating sliced buffer from offset:', offset, 'to endTime:', endTime, 'loopEnd:', this.loopEnd)
       try {
-        bufferToUse = this.sliceAudioBuffer(this.audioBuffer, offset)
+        bufferToUse = this.sliceAudioBufferRange(this.audioBuffer, offset, endTime)
         this.pitchShifterOffset = offset
+        console.log('[AudioManager] Sliced buffer created, pitchShifterOffset:', this.pitchShifterOffset)
       } catch (error) {
         console.error('[AudioManager] Failed to slice buffer:', error)
         // Fall back to full buffer starting from beginning
@@ -316,7 +380,7 @@ export class AudioManager {
         this.pitchShifterOffset = 0
       }
     } else {
-      console.log('[AudioManager] Using full buffer (offset < 0.01)')
+      console.log('[AudioManager] Using full buffer (offset < 0.01 and no loop end)')
     }
 
     // Initialize PitchShifter for pitch-preserving time-stretching
@@ -332,18 +396,46 @@ export class AudioManager {
     this.gainNode = this.audioContext.createGain()
     
     // Handle playback events before connecting (so events are registered)
+    // Note: The 'play' event fires during playback, but we use getCurrentTime() for accurate time
+    // This event is mainly for triggering time updates
     this.pitchShifter.on('play', (detail: any) => {
       if (this.onTimeUpdate) {
-        this.onTimeUpdate(detail.timePlayed)
+        // Use getCurrentTime() for accurate time calculation
+        this.onTimeUpdate(this.getCurrentTime())
       }
     })
 
     this.pitchShifter.on('end', () => {
       // Only reset position if we were actually playing (not during cleanup)
+      // If we have a loop end set, don't fire onEnded - the loop handler will seek back
       if (this.isPlaying) {
-        this.isPlaying = false
-        this.pausedAt = 0
-        this.onEnded?.()
+        if (this.loopEnd !== null) {
+          // We've reached the loop end - set pausedAt to loop end so getCurrentTime() returns correct value
+          // The loop check in useAudioPlayer will detect this and seek back to pointA
+          console.log('[AudioManager] PitchShifter reached loop end:', this.loopEnd)
+          this.pausedAt = this.loopEnd
+          // Reset pitchShifterOffset - it will be set correctly when we restart from pointA
+          this.pitchShifterOffset = 0
+          // Clean up nodes but keep isPlaying true so loop handler can restart
+          this.pitchShifter?.disconnect()
+          this.pitchShifter?.off()
+          this.pitchShifter = null
+          if (this.pitchShifterGainNode) {
+            this.pitchShifterGainNode.disconnect()
+            this.pitchShifterGainNode = null
+          }
+          if (this.gainNode) {
+            this.gainNode.disconnect()
+          }
+          // Keep isPlaying true so the loop handler can seek and restart
+          // Time update loop will continue and return pausedAt (which is loopEnd)
+        } else {
+          // Normal end - no loop, so stop playback
+          this.isPlaying = false
+          this.pausedAt = 0
+          this.pitchShifterOffset = 0
+          this.onEnded?.()
+        }
       }
     })
     
@@ -491,11 +583,22 @@ export class AudioManager {
     if (this.pitchShifter && this.isPlaying) {
       // PitchShifter playback - use percentagePlayed to get time within sliced buffer
       // then add the offset to get actual position in original audio
-      const percentage = this.pitchShifter.percentagePlayed
-      const slicedBufferDuration = this.getDuration() - this.pitchShifterOffset
-      const timeInSlicedBuffer = (percentage / 100) * slicedBufferDuration
-      const actualTime = this.pitchShifterOffset + timeInSlicedBuffer
-      return actualTime
+      try {
+        const percentage = this.pitchShifter.percentagePlayed
+        // Calculate the duration of the sliced buffer we're playing
+        // If we have a loop end, the sliced buffer goes from pitchShifterOffset to loopEnd
+        // Otherwise it goes from pitchShifterOffset to end of audio
+        const slicedBufferEnd = this.loopEnd !== null && this.loopEnd > this.pitchShifterOffset 
+          ? this.loopEnd 
+          : this.getDuration()
+        const slicedBufferDuration = slicedBufferEnd - this.pitchShifterOffset
+        const timeInSlicedBuffer = (percentage / 100) * slicedBufferDuration
+        const actualTime = this.pitchShifterOffset + timeInSlicedBuffer
+        return actualTime
+      } catch (e) {
+        // If PitchShifter is in an invalid state, return pausedAt
+        return this.pausedAt
+      }
     } else if (this.sourceNode && this.isPlaying) {
       // Normal playback
       return (this.audioContext.currentTime - this.startTime)

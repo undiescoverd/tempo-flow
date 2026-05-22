@@ -4,7 +4,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { Song } from '@/types/song'
 import { getAllSongs, deleteSong, updateSong, saveSong } from '@/lib/storage/indexedDB'
 import { formatTime, formatFileSize, extractSongTitle } from '@/lib/utils'
-import { validateAudioFile, handleFileUploadError } from '@/lib/utils/errorHandling'
+import { validateAudioFile } from '@/lib/utils/fileValidation'
+import { handleFileUploadError } from '@/lib/utils/errorHandling'
 import { sanitizeFileName, sanitizeTextContent } from '@/lib/utils/security'
 import {
   Sheet,
